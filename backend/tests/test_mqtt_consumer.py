@@ -356,7 +356,7 @@ def test_scanner_status_changes_and_events(prepared_db):
 
     assert online_result is True
     assert scanner.status == "online"
-
+    assert scanner.last_seen_at is not None
     assert (
         prepared_db.query(SystemEvent)
         .filter_by(event_type="scanner_offline")

@@ -1,3 +1,4 @@
+
 import json
 import logging
 from datetime import datetime, timezone
@@ -11,8 +12,13 @@ from app.db import SessionLocal
 from app.models import Scanner, Key, Observation, SystemEvent
 from app.schemas import ObservationMessage
 
+
 logger = logging.getLogger("timkey.mqtt")
 
+
+# =========================================================
+# 1. Работа со временем
+# =========================================================
 
 def utc_now() -> datetime:
     """Текущее время в UTC."""
@@ -20,27 +26,39 @@ def utc_now() -> datetime:
 
 
 def to_iso(value: datetime) -> str:
-    """Время в формате UTC: YYYY-MM-DDTHH:MM:SSZ."""
-    return value.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    """Преобразует дату в формат UTC ISO 8601."""
+    return value.astimezone(timezone.utc).strftime(
+        "%Y-%m-%dT%H:%M:%SZ"
+    )
 
 
-def parse_observed_at(value: str | None, received_at: datetime) -> str:
+def parse_observed_at(
+    value: str | None,
+    received_at: datetime,
+) -> str:
     """
-    Проверяет время из сообщения.
-    Если его нет, оно некорректно или слишком далеко от серверного,
-    используем время получения сообщения сервером.
+    Проверяет время наблюдения из MQTT-сообщения.
+
+    Если время отсутствует, некорректно или слишком сильно
+    отличается от времени сервера, используется received_at.
     """
+
     if not value:
         return to_iso(received_at)
 
     try:
-        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        parsed = datetime.fromisoformat(
+            value.replace("Z", "+00:00")
+        )
 
         if parsed.tzinfo is None:
             parsed = parsed.replace(tzinfo=timezone.utc)
 
         parsed = parsed.astimezone(timezone.utc)
-        difference = abs((parsed - received_at).total_seconds())
+
+        difference = abs(
+            (parsed - received_at).total_seconds()
+        )
 
         if difference > settings.max_clock_skew_sec:
             return to_iso(received_at)
@@ -51,6 +69,10 @@ def parse_observed_at(value: str | None, received_at: datetime) -> str:
         return to_iso(received_at)
 
 
+# =========================================================
+# 2. Запись системных событий
+# =========================================================
+
 def add_system_event(
     db: Session,
     event_type: str,
@@ -58,15 +80,23 @@ def add_system_event(
     payload: dict,
 ) -> None:
     """Добавляет событие в журнал системы."""
+
     db.add(
         SystemEvent(
             event_type=event_type,
             object_id=object_id,
             created_at=to_iso(utc_now()),
-            payload=json.dumps(payload, ensure_ascii=False),
+            payload=json.dumps(
+                payload,
+                ensure_ascii=False,
+            ),
         )
     )
 
+
+# =========================================================
+# 3. Обработка наблюдений от BLE-маячков
+# =========================================================
 
 def process_observation(
     db: Session,
@@ -75,16 +105,29 @@ def process_observation(
 ) -> bool:
     """
     Обрабатывает MQTT-наблюдение и сохраняет его в БД.
-    Возвращает True, если наблюдение записано.
+
+    Возвращает True, если наблюдение успешно записано.
+    Возвращает False, если сообщение отклонено.
     """
+
     received_at = utc_now()
+
+    # -----------------------------------------------------
+    # Шаг 1. Декодирование и проверка JSON
+    # -----------------------------------------------------
 
     try:
         message_text = payload.decode("utf-8")
         data = json.loads(message_text)
+
         observation = ObservationMessage.model_validate(data)
 
-    except (UnicodeDecodeError, json.JSONDecodeError, ValidationError) as exc:
+    except (
+        UnicodeDecodeError,
+        json.JSONDecodeError,
+        ValidationError,
+    ) as exc:
+
         add_system_event(
             db,
             event_type="invalid_message",
@@ -92,82 +135,152 @@ def process_observation(
             payload={
                 "topic": topic,
                 "reason": str(exc),
-                "message": payload[:500].decode("utf-8", errors="replace"),
+                "message": payload[:500].decode(
+                    "utf-8",
+                    errors="replace",
+                ),
             },
         )
+
         db.commit()
-        logger.warning("Некорректное MQTT-сообщение из %s: %s", topic, exc)
+
+        logger.warning(
+            "Некорректное MQTT-сообщение из %s: %s",
+            topic,
+            exc,
+        )
+
         return False
 
-    # Ожидаемый топик: timkey/scanners/{scanner_id}/observations
+    # -----------------------------------------------------
+    # Шаг 2. Проверка структуры топика
+    #
+    # Ожидаемый формат:
+    # timkey/scanners/{scanner_id}/observations
+    # -----------------------------------------------------
+
     topic_parts = topic.split("/")
+
     if (
         len(topic_parts) != 4
         or topic_parts[0] != settings.mqtt_topic_prefix
         or topic_parts[1] != "scanners"
         or topic_parts[3] != "observations"
     ):
-        add_system_event(
-            db,
-            event_type="invalid_message",
-            object_id=observation.scanner_id,
-            payload={"topic": topic, "reason": "Unexpected topic format"},
-        )
-        db.commit()
-        return False
 
-    scanner_id_from_topic = topic_parts[2]
-
-    if scanner_id_from_topic != observation.scanner_id:
         add_system_event(
             db,
             event_type="invalid_message",
             object_id=observation.scanner_id,
             payload={
                 "topic": topic,
-                "reason": "scanner_id in topic does not match payload",
+                "reason": "Unexpected topic format",
             },
         )
+
         db.commit()
         return False
 
-    scanner = db.get(Scanner, observation.scanner_id)
+    scanner_id_from_topic = topic_parts[2]
 
-    if scanner is None:
+    # -----------------------------------------------------
+    # Шаг 3. Проверка совпадения scanner_id
+    # -----------------------------------------------------
+
+    if scanner_id_from_topic != observation.scanner_id:
+
         add_system_event(
             db,
             event_type="invalid_message",
             object_id=observation.scanner_id,
-            payload={"topic": topic, "reason": "Unknown scanner"},
+            payload={
+                "topic": topic,
+                "reason": (
+                    "scanner_id in topic "
+                    "does not match payload"
+                ),
+            },
         )
+
         db.commit()
-        logger.warning("Получено сообщение от незарегистрированного сканера: %s",
-                       observation.scanner_id)
         return False
 
-    beacon = db.query(Key).filter(
-        Key.beacon_id == observation.beacon_id
-    ).first()
+    # -----------------------------------------------------
+    # Шаг 4. Проверка регистрации сканера
+    # -----------------------------------------------------
+
+    scanner = db.get(
+        Scanner,
+        observation.scanner_id,
+    )
+
+    if scanner is None:
+
+        add_system_event(
+            db,
+            event_type="invalid_message",
+            object_id=observation.scanner_id,
+            payload={
+                "topic": topic,
+                "reason": "Unknown scanner",
+            },
+        )
+
+        db.commit()
+
+        logger.warning(
+            "Сообщение от незарегистрированного сканера: %s",
+            observation.scanner_id,
+        )
+
+        return False
+
+    # -----------------------------------------------------
+    # Шаг 5. Проверка регистрации и активности маячка
+    # -----------------------------------------------------
+
+    beacon = (
+        db.query(Key)
+        .filter(Key.beacon_id == observation.beacon_id)
+        .first()
+    )
 
     if beacon is None or not beacon.active:
+
         add_system_event(
             db,
             event_type="unknown_beacon",
             object_id=observation.beacon_id,
-            payload={"scanner_id": observation.scanner_id},
+            payload={
+                "scanner_id": observation.scanner_id,
+            },
         )
+
         db.commit()
-        logger.warning("Неизвестный или неактивный маячок: %s",
-                       observation.beacon_id)
+
+        logger.warning(
+            "Неизвестный или неактивный маячок: %s",
+            observation.beacon_id,
+        )
+
         return False
 
-    # Зону берём из БД по зарегистрированному сканеру.
+    # -----------------------------------------------------
+    # Шаг 6. Сохранение наблюдения
+    #
+    # zone_id берётся из зарегистрированного сканера,
+    # а не из MQTT-сообщения.
+    # -----------------------------------------------------
+
     db.add(
         Observation(
             beacon_id=observation.beacon_id,
             scanner_id=scanner.scanner_id,
             zone_id=scanner.zone_id,
-            observed_at=parse_observed_at(observation.observed_at, received_at),
+            observed_at=parse_observed_at(
+                observation.observed_at,
+                received_at,
+            ),
             received_at=to_iso(received_at),
             rssi_dbm=observation.rssi_dbm,
             packets=observation.packets,
@@ -175,146 +288,333 @@ def process_observation(
         )
     )
 
+    # Обновляем время последнего сообщения сканера.
     scanner.last_seen_at = to_iso(received_at)
 
+    # Если сканер ранее был offline или unknown,
+    # переводим его в online.
     if scanner.status != "online":
+
         scanner.status = "online"
+
         add_system_event(
             db,
             event_type="scanner_online",
             object_id=scanner.scanner_id,
-            payload={"source": "observation"},
+            payload={
+                "source": "observation",
+            },
         )
 
     db.commit()
 
     logger.info(
-        "Сохранено наблюдение: scanner=%s beacon=%s RSSI=%s",
+        "Сохранено наблюдение: "
+        "scanner=%s beacon=%s RSSI=%s",
         observation.scanner_id,
         observation.beacon_id,
         observation.rssi_dbm,
     )
+
     return True
 
+
+# =========================================================
+# 4. Обработка статусов сканеров
+# =========================================================
 
 def process_scanner_status(
     db: Session,
     topic: str,
     payload: bytes,
 ) -> bool:
-    """Обрабатывает статус online/offline от сканера."""
+    """
+    Обрабатывает статус сканера: online или offline.
+
+    Ожидаемый топик:
+    timkey/scanners/{scanner_id}/status
+    """
+
     topic_parts = topic.split("/")
 
+    # Проверяем структуру топика.
     if (
         len(topic_parts) != 4
         or topic_parts[0] != settings.mqtt_topic_prefix
         or topic_parts[1] != "scanners"
         or topic_parts[3] != "status"
     ):
+
         add_system_event(
             db,
             event_type="invalid_message",
             object_id=None,
-            payload={"topic": topic, "reason": "Unexpected status topic"},
+            payload={
+                "topic": topic,
+                "reason": "Unexpected status topic",
+            },
         )
+
         db.commit()
         return False
 
     scanner_id = topic_parts[2]
 
+    # Декодируем статус.
     try:
         status = payload.decode("utf-8").strip().lower()
+
     except UnicodeDecodeError:
         status = ""
 
+    # Разрешены только online и offline.
     if status not in {"online", "offline"}:
+
         add_system_event(
             db,
             event_type="invalid_message",
             object_id=scanner_id,
-            payload={"topic": topic, "reason": "Status must be online or offline"},
+            payload={
+                "topic": topic,
+                "reason": "Status must be online or offline",
+            },
         )
+
         db.commit()
         return False
 
-    scanner = db.get(Scanner, scanner_id)
+    # Проверяем регистрацию сканера.
+    scanner = db.get(
+        Scanner,
+        scanner_id,
+    )
 
     if scanner is None:
+
         add_system_event(
             db,
             event_type="invalid_message",
             object_id=scanner_id,
-            payload={"topic": topic, "reason": "Unknown scanner"},
+            payload={
+                "topic": topic,
+                "reason": "Unknown scanner",
+            },
         )
+
         db.commit()
         return False
 
+    # Сообщение online подтверждает связь со сканером.
+    # Обновляем время контакта даже при неизменном статусе.
+    if status == "online":
+        scanner.last_seen_at = to_iso(utc_now())
+
+    # Событие создаём только при фактической смене статуса.
     if scanner.status != status:
+
         scanner.status = status
+
         add_system_event(
             db,
             event_type=f"scanner_{status}",
             object_id=scanner_id,
-            payload={"source": "status_topic"},
+            payload={
+                "source": "status_topic",
+            },
         )
 
     db.commit()
+
+    logger.info(
+        "Статус сканера %s: %s",
+        scanner_id,
+        status,
+    )
+
     return True
 
 
+# =========================================================
+# 5. MQTT Manager
+# =========================================================
+
 class MQTTManager:
+    """
+    Управляет подключением backend к MQTT-брокеру.
+
+    Особенности:
+    - MQTT запускается в отдельном потоке.
+    - При потере подключения выполняются повторные попытки.
+    - Подписки восстанавливаются при каждом подключении.
+    - Ошибки отдельных сообщений не останавливают клиент.
+    """
+
     def __init__(self):
+
         self.client = mqtt.Client(
             mqtt.CallbackAPIVersion.VERSION2,
             client_id="timkey_server",
         )
+
+        # Авторизация на MQTT-брокере.
         self.client.username_pw_set(
             settings.mqtt_username,
             settings.mqtt_password,
         )
 
+        # Назначаем обработчики событий.
         self.client.on_connect = self._on_connect
         self.client.on_message = self._on_message
         self.client.on_disconnect = self._on_disconnect
+        self.client.on_connect_fail = self._on_connect_fail
 
-    def _on_connect(self, client, userdata, flags, reason_code, properties):
+        # Автоматическое увеличение интервала переподключения:
+        # 1, 2, 4, 8 ... до 30 секунд.
+        self.client.reconnect_delay_set(
+            min_delay=1,
+            max_delay=30,
+        )
+
+    # -----------------------------------------------------
+    # Успешное подключение
+    # -----------------------------------------------------
+
+    def _on_connect(
+        self,
+        client,
+        userdata,
+        flags,
+        reason_code,
+        properties,
+    ):
+
         if reason_code == 0:
-            logger.info("Подключено к MQTT-брокеру")
+
+            logger.info(
+                "Успешно подключено к MQTT-брокеру!"
+            )
 
             topics = [
-                (f"{settings.mqtt_topic_prefix}/scanners/+/observations", 0),
-                (f"{settings.mqtt_topic_prefix}/scanners/+/status", 0),
+                (
+                    f"{settings.mqtt_topic_prefix}"
+                    "/scanners/+/observations",
+                    0,
+                ),
+                (
+                    f"{settings.mqtt_topic_prefix}"
+                    "/scanners/+/status",
+                    0,
+                ),
             ]
+
+            # Подписки выполняются при каждом подключении.
+            # Поэтому после восстановления связи они
+            # автоматически создаются заново.
             client.subscribe(topics)
-            logger.info("Подписки MQTT оформлены")
+
+            logger.info(
+                "Подписки на MQTT-топики оформлены"
+            )
+
         else:
-            logger.error("Ошибка подключения к MQTT: %s", reason_code)
+
+            logger.error(
+                "MQTT-брокер отклонил подключение. Код: %s",
+                reason_code,
+            )
+
+    # -----------------------------------------------------
+    # Не удалось установить TCP-соединение
+    # -----------------------------------------------------
+
+    def _on_connect_fail(
+        self,
+        client,
+        userdata,
+    ):
+
+        logger.warning(
+            "Не удалось подключиться к MQTT-брокеру. "
+            "Клиент продолжит попытки подключения."
+        )
+
+    # -----------------------------------------------------
+    # Потеря соединения
+    # -----------------------------------------------------
 
     def _on_disconnect(
-        self, client, userdata, disconnect_flags, reason_code, properties
+        self,
+        client,
+        userdata,
+        disconnect_flags,
+        reason_code,
+        properties,
     ):
-        logger.warning("Соединение с MQTT-брокером потеряно: %s", reason_code)
 
-    def _on_message(self, client, userdata, msg):
+        logger.warning(
+            "Соединение с MQTT-брокером потеряно: %s",
+            reason_code,
+        )
+
+    # -----------------------------------------------------
+    # Получение MQTT-сообщения
+    # -----------------------------------------------------
+
+    def _on_message(
+        self,
+        client,
+        userdata,
+        msg,
+    ):
+
         db = SessionLocal()
 
         try:
+
             if msg.topic.endswith("/observations"):
-                process_observation(db, msg.topic, msg.payload)
+
+                process_observation(
+                    db,
+                    msg.topic,
+                    msg.payload,
+                )
+
             elif msg.topic.endswith("/status"):
-                process_scanner_status(db, msg.topic, msg.payload)
+
+                process_scanner_status(
+                    db,
+                    msg.topic,
+                    msg.payload,
+                )
+
             else:
-                logger.warning("Получено сообщение из неизвестного топика: %s",
-                               msg.topic)
+
+                logger.warning(
+                    "Получено сообщение из неизвестного "
+                    "топика: %s",
+                    msg.topic,
+                )
 
         except Exception:
+
             db.rollback()
-            logger.exception("Ошибка при обработке MQTT-сообщения из %s", msg.topic)
+
+            logger.exception(
+                "Ошибка при обработке MQTT-сообщения "
+                "из %s",
+                msg.topic,
+            )
 
         finally:
+
             db.close()
 
+    # -----------------------------------------------------
+    # Запуск MQTT-клиента
+    # -----------------------------------------------------
+
     def start(self):
+
         logger.info(
             "Подключение к MQTT %s:%s...",
             settings.mqtt_host,
@@ -322,18 +622,51 @@ class MQTTManager:
         )
 
         try:
-            self.client.connect(settings.mqtt_host, settings.mqtt_port, 60)
-            self.client.loop_start()
-            logger.info("MQTT-клиент запущен")
-        except Exception:
-            logger.exception(
-                "Не удалось подключиться к MQTT-брокеру. "
-                "Сервер продолжит работу без MQTT."
+
+            # Подключаемся асинхронно.
+            # Это позволяет FastAPI запускаться даже тогда,
+            # когда MQTT-брокер временно недоступен.
+            self.client.connect_async(
+                settings.mqtt_host,
+                settings.mqtt_port,
+                60,
             )
 
-    def stop(self):
-        self.client.loop_stop()
-        self.client.disconnect()
+            # Запускаем сетевой цикл в отдельном потоке.
+            # Paho самостоятельно выполняет переподключение.
+            self.client.loop_start()
 
+            logger.info(
+                "MQTT-клиент запущен. "
+                "Ожидается подключение к брокеру."
+            )
+
+        except Exception:
+
+            logger.exception(
+                "Не удалось запустить MQTT-клиент."
+            )
+
+    # -----------------------------------------------------
+    # Остановка MQTT-клиента
+    # -----------------------------------------------------
+
+    def stop(self):
+
+        logger.info(
+            "Остановка MQTT-клиента..."
+        )
+
+        self.client.disconnect()
+        self.client.loop_stop()
+
+        logger.info(
+            "MQTT-клиент остановлен."
+        )
+
+
+# =========================================================
+# 6. Глобальный экземпляр MQTT Manager
+# =========================================================
 
 mqtt_manager = MQTTManager()
