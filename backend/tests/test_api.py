@@ -1,0 +1,279 @@
+from __future__ import annotations
+
+import os
+from datetime import datetime, timedelta, timezone
+
+# The project settings require MQTT credentials even when only API routers are tested.
+os.environ.setdefault("MQTT_USERNAME", "api-test")
+os.environ.setdefault("MQTT_PASSWORD", "api-test-password")
+os.environ.setdefault("DB_PATH", ":memory:")
+
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
+from sqlalchemy.pool import StaticPool
+
+from app.db import Base, get_db
+from app.models import Key, KeyStatus, Observation, Scanner, SystemEvent, Zone
+from app.api import events, keys, reports, scanners, zones
+from app.api.utils import db_timestamp
+
+
+@pytest.fixture()
+def client():
+    engine = create_engine(
+        "sqlite://",
+        connect_args={"check_same_thread": False},
+        poolclass=StaticPool,
+    )
+    TestingSession = sessionmaker(autocommit=False, autoflush=False, bind=engine)
+    Base.metadata.create_all(bind=engine)
+
+    def override_get_db():
+        db = TestingSession()
+        try:
+            yield db
+        finally:
+            db.close()
+
+    app = FastAPI()
+    app.include_router(keys.router)
+    app.include_router(zones.router)
+    app.include_router(scanners.router)
+    app.include_router(events.router)
+    app.include_router(reports.router)
+    app.dependency_overrides[get_db] = override_get_db
+
+    with TestClient(app) as test_client:
+        yield test_client, TestingSession
+
+    Base.metadata.drop_all(bind=engine)
+    engine.dispose()
+
+
+def seed_zone(session_factory, zone_id="z_lab", title="Лаборатория"):
+    db = session_factory()
+    db.add(Zone(zone_id=zone_id, title=title, created_at=db_timestamp()))
+    db.commit()
+    db.close()
+
+
+def seed_key(session_factory, *, beacon_id="bcn-1-1", title="Ключ 1", status="in_zone", zone_id="z_lab", last_seen_at=None):
+    db = session_factory()
+    key = Key(title=title, beacon_id=beacon_id, active=1, created_at=db_timestamp())
+    db.add(key)
+    db.flush()
+    db.add(KeyStatus(
+        key_id=key.key_id,
+        current_zone_id=zone_id,
+        status=status,
+        last_seen_at=last_seen_at,
+        confidence=0.9,
+        updated_at=db_timestamp(),
+    ))
+    db.commit()
+    key_id = key.key_id
+    db.close()
+    return key_id
+
+
+def test_create_key_creates_no_data_status_and_duplicate_is_409(client):
+    api, session_factory = client
+    response = api.post("/api/keys", json={"title": "Ключ 1", "beacon_id": "bcn-1-1"})
+    assert response.status_code == 201
+    body = response.json()
+    assert body["status"] == "no_data"
+    assert body["beacon_id"] == "bcn-1-1"
+
+    duplicate = api.post("/api/keys", json={"title": "Дубликат", "beacon_id": "bcn-1-1"})
+    assert duplicate.status_code == 409
+
+    db = session_factory()
+    assert db.query(KeyStatus).count() == 1
+    db.close()
+
+
+def test_invalid_beacon_is_422(client):
+    api, _ = client
+    response = api.post("/api/keys", json={"title": "Ключ", "beacon_id": "not-a-beacon"})
+    assert response.status_code == 422
+
+
+def test_list_filters_and_get_key(client):
+    api, session_factory = client
+    seed_zone(session_factory)
+    key_id = seed_key(session_factory)
+
+    response = api.get("/api/keys?status=in_zone&zone_id=z_lab")
+    assert response.status_code == 200
+    assert len(response.json()) == 1
+    assert response.json()[0]["key_id"] == key_id
+    assert api.get(f"/api/keys/{key_id}").status_code == 200
+    assert api.get("/api/keys/999").status_code == 404
+    assert api.get("/api/keys?status=unknown_status").status_code == 422
+
+
+def test_update_key_and_duplicate_beacon(client):
+    api, session_factory = client
+    first_id = seed_key(session_factory)
+    second_id = seed_key(session_factory, beacon_id="bcn-1-2", title="Ключ 2")
+
+    response = api.put(f"/api/keys/{first_id}", json={"title": "Новое имя", "active": False})
+    assert response.status_code == 200
+    assert response.json()["title"] == "Новое имя"
+    assert response.json()["active"] is False
+
+    duplicate = api.put(f"/api/keys/{first_id}", json={"beacon_id": "bcn-1-2"})
+    assert duplicate.status_code == 409
+    assert api.put("/api/keys/999", json={"title": "Нет такого"}).status_code == 404
+
+
+def test_zone_crud_and_counts(client):
+    api, session_factory = client
+    seed_zone(session_factory)
+    seed_key(session_factory)
+    scanner_response = api.post("/api/scanners", json={
+        "scanner_id": "scanner_01", "title": "Сканер 1", "zone_id": "z_lab"
+    })
+    assert scanner_response.status_code == 201
+
+    listed = api.get("/api/zones").json()
+    assert listed[0]["scanners_count"] == 1
+    assert listed[0]["keys_count"] == 1
+
+    created = api.post("/api/zones", json={"zone_id": "z_storage", "title": "Хранение"})
+    assert created.status_code == 201
+    assert api.post("/api/zones", json={"zone_id": "z_storage", "title": "Дубль"}).status_code == 409
+    updated = api.put("/api/zones/z_storage", json={"title": "Склад", "floor": 1})
+    assert updated.status_code == 200
+    assert updated.json()["title"] == "Склад"
+    assert api.put("/api/zones/missing", json={"title": "Нет"}).status_code == 404
+
+
+def test_scanner_crud_and_zone_validation(client):
+    api, session_factory = client
+    seed_zone(session_factory)
+
+    created = api.post("/api/scanners", json={
+        "scanner_id": "scanner_01", "title": "Сканер 1", "zone_id": "z_lab"
+    })
+    assert created.status_code == 201
+    assert created.json()["status"] == "unknown"
+    assert api.post("/api/scanners", json={
+        "scanner_id": "scanner_01", "title": "Дубль", "zone_id": "z_lab"
+    }).status_code == 409
+    assert api.post("/api/scanners", json={
+        "scanner_id": "scanner_02", "title": "Неизвестная зона", "zone_id": "missing"
+    }).status_code == 404
+
+    update = api.put("/api/scanners/scanner_01", json={"title": "Обновлённый", "zone_id": "z_lab"})
+    assert update.status_code == 200
+    assert update.json()["title"] == "Обновлённый"
+    assert api.put("/api/scanners/missing", json={"title": "Нет"}).status_code == 404
+    assert len(api.get("/api/scanners").json()) == 1
+
+
+def test_missing_report_includes_stale_and_no_data_but_not_recent_in_zone(client):
+    api, session_factory = client
+    seed_zone(session_factory)
+    stale = (datetime.now(timezone.utc) - timedelta(minutes=30)).isoformat()
+    seed_key(session_factory, beacon_id="bcn-1-1", status="in_zone", last_seen_at=stale)
+    seed_key(session_factory, beacon_id="bcn-1-2", status="temporarily_lost", last_seen_at=db_timestamp())
+    seed_key(session_factory, beacon_id="bcn-1-3", status="no_data", zone_id=None)
+    seed_key(session_factory, beacon_id="bcn-1-4", status="in_zone", last_seen_at=db_timestamp())
+
+    response = api.get("/api/reports/missing?minutes=10")
+    assert response.status_code == 200
+    ids = {item["key_id"] for item in response.json()["keys"]}
+    assert len(ids) == 3
+
+
+def test_history_includes_observations_and_changes(client):
+    api, session_factory = client
+    seed_zone(session_factory)
+    key_id = seed_key(session_factory)
+    db = session_factory()
+    key = db.get(Key, key_id)
+    now = datetime.now(timezone.utc)
+    stamp = (now - timedelta(minutes=5)).isoformat()
+    db.add(Observation(
+        beacon_id=key.beacon_id,
+        scanner_id="scanner_01",
+        zone_id="z_lab",
+        observed_at=stamp,
+        received_at=stamp,
+        rssi_dbm=-61,
+        packets=3,
+    ))
+    db.add(SystemEvent(
+        event_type="zone_changed",
+        object_id=str(key_id),
+        created_at=stamp,
+        payload='{"from_zone_id":"z_corridor","to_zone_id":"z_lab"}',
+    ))
+    db.add(SystemEvent(
+        event_type="status_changed",
+        object_id=str(key_id),
+        created_at=stamp,
+        payload='{"from":"low_confidence","to":"in_zone"}',
+    ))
+    db.commit()
+    db.close()
+
+    response = api.get(f"/api/keys/{key_id}/history")
+    assert response.status_code == 200
+    body = response.json()
+    assert len(body["observations"]) == 1
+    assert body["zone_changes"][0]["to_zone_id"] == "z_lab"
+    assert body["status_changes"][0]["to"] == "in_zone"
+    assert body["observations_truncated"] is False
+
+
+def test_history_validates_range_and_caps_observations(client):
+    api, session_factory = client
+    seed_zone(session_factory)
+    key_id = seed_key(session_factory)
+    now = datetime.now(timezone.utc)
+    stamp = now.isoformat()
+    db = session_factory()
+    key = db.get(Key, key_id)
+    for i in range(5001):
+        db.add(Observation(
+            beacon_id=key.beacon_id,
+            scanner_id="scanner_01",
+            zone_id="z_lab",
+            observed_at=(now - timedelta(seconds=5001-i)).isoformat(),
+            received_at=stamp,
+            rssi_dbm=-60,
+            packets=1,
+        ))
+    db.commit()
+    db.close()
+
+    bad_range = api.get(
+        f"/api/keys/{key_id}/history?from=2026-10-28T10:00:00Z&to=2026-10-28T09:00:00Z"
+    )
+    assert bad_range.status_code == 422
+    start = (now - timedelta(hours=2)).isoformat().replace("+00:00", "Z")
+    end = (now + timedelta(minutes=1)).isoformat().replace("+00:00", "Z")
+    response = api.get(f"/api/keys/{key_id}/history?from={start}&to={end}")
+    assert response.status_code == 200
+    assert len(response.json()["observations"]) == 5000
+    assert response.json()["observations_truncated"] is True
+
+
+def test_events_filter_and_newest_first(client):
+    api, session_factory = client
+    db = session_factory()
+    db.add_all([
+        SystemEvent(event_type="scanner_online", object_id="scanner_01", created_at="2026-10-28T10:00:00+00:00", payload='{}'),
+        SystemEvent(event_type="scanner_offline", object_id="scanner_01", created_at="2026-10-28T10:01:00+00:00", payload='{}'),
+    ])
+    db.commit()
+    db.close()
+    response = api.get("/api/events?limit=1&event_type=scanner_offline")
+    assert response.status_code == 200
+    assert len(response.json()) == 1
+    assert response.json()[0]["event_type"] == "scanner_offline"
