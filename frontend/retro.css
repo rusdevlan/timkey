@@ -1,0 +1,227 @@
+/* =========================================
+   1. ПЕРЕМЕННЫЕ И БАЗА (Ретро-тема)
+   ========================================= */
+:root {
+    --bg: #3a6ea5;          /* Синий фон "рабочего стола" */
+    --surface: #d4d0c8;     /* Классический серый цвет окон */
+    --border-light: #ffffff;/* Светлая грань для 3D */
+    --border-dark: #808080; /* Темная грань */
+    --border-darker: #0a0a0a;/* Самая темная грань */
+    --text: #000000;
+    --muted: #606060;
+    --accent: #0a246a;
+}
+
+* { box-sizing: border-box; }
+html, body { height: 100%; }
+
+body {
+    margin: 0;
+    font-family: "Tahoma", "MS Sans Serif", sans-serif; /* Ретро шрифт */
+    background: var(--bg);
+    color: var(--text);
+    display: flex;
+    flex-direction: column;
+    min-height: 100vh;
+    /* Убираем сглаживание шрифтов для олдскульного вида */
+    -webkit-font-smoothing: none; 
+}
+
+/* =========================================
+   2. "ЛЕГО" КОМПОНЕНТЫ (3D-эффекты)
+   ========================================= */
+
+/* Выпуклый блок (окна, панели) */
+.retro-frame {
+    background-color: var(--surface);
+    /* Имитация 3D-рамки через box-shadow */
+    box-shadow: 
+        inset 1px 1px 0px var(--border-light),
+        inset -1px -1px 0px var(--border-darker),
+        inset 2px 2px 0px #dfdfdf,
+        inset -2px -2px 0px var(--border-dark);
+    padding: 3px;
+}
+
+/* Утопленный блок (поля ввода, внутренние области окон) */
+.retro-inset {
+    background-color: #ffffff;
+    box-shadow: 
+        inset 1px 1px 0px var(--border-dark),
+        inset -1px -1px 0px var(--border-light),
+        inset 2px 2px 0px var(--border-darker),
+        inset -2px -2px 0px #dfdfdf;
+    border: none;
+}
+
+/* Настоящая кнопка (с эффектом нажатия) */
+.retro-btn {
+    background-color: var(--surface);
+    border: none;
+    font-family: inherit;
+    font-size: 12px;
+    color: var(--text);
+    cursor: pointer;
+    padding: 2px 6px;
+    position: relative;
+    box-shadow: 
+        inset 1px 1px 0px var(--border-light),
+        inset -1px -1px 0px var(--border-darker),
+        inset 2px 2px 0px #dfdfdf,
+        inset -2px -2px 0px var(--border-dark);
+    transition: transform 0.05s;
+}
+
+/* Эффект "утопления" при клике */
+.retro-btn:active {
+    box-shadow: 
+        inset -1px -1px 0px var(--border-light),
+        inset 1px 1px 0px var(--border-darker),
+        inset -2px -2px 0px #dfdfdf,
+        inset 2px 2px 0px var(--border-dark);
+    transform: translate(1px, 1px);
+}
+
+/* =========================================
+   3. МАКЕТ (Header, Main)
+   ========================================= */
+
+.header {
+    height: 48px;
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 0 12px;
+    margin: 8px;
+    /* Используем выпуклый стиль */
+}
+
+.icon-placeholder {
+    width: 32px;
+    height: 32px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: var(--surface);
+}
+
+.header-logo {
+    width: 32px;
+    height: 32px;
+    object-fit: contain;
+    image-rendering: pixelated; /* Четкие пиксели */
+    /* image-rendering: crisp-edges; /* Для Firefox */
+}
+
+.header-title {
+    font-size: 14px;
+    font-weight: bold;
+}
+
+.main {
+    flex: 1;
+    width: 100%;
+    max-width: 1000px;
+    margin: 0 auto;
+    padding: 0 8px 8px 8px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+
+/* =========================================
+   4. ЭЛЕМЕНТЫ ИНТЕРФЕЙСА
+   ========================================= */
+
+/* --- Поиск --- */
+.search {
+    display: flex;
+    align-items: center;
+    height: 28px;
+    padding: 0 4px;
+}
+
+.search-icon {
+    width: 16px;
+    height: 16px;
+    object-fit: contain;
+    image-rendering: pixelated;
+    image-rendering: crisp-edges;
+    margin-right: 4px;
+}
+
+.search input {
+    flex: 1;
+    height: 100%;
+    border: none;
+    outline: none;
+    background: transparent;
+    font-size: 13px;
+    font-family: inherit;
+    color: var(--text);
+}
+
+/* --- Окно с картой --- */
+.window {
+    flex: 1;
+    min-height: 400px;
+    display: flex;
+    flex-direction: column;
+    padding: 2px; /* Толщина внешней рамки окна */
+}
+
+/* Заголовок окна (Синий градиент) */
+.window-title {
+    background: linear-gradient(90deg, #0a246a, #a6caf0);
+    color: white;
+    padding: 2px 4px;
+    font-weight: bold;
+    font-size: 12px;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    margin-bottom: 2px;
+    user-select: none;
+}
+
+.window-controls {
+    display: flex;
+    gap: 2px;
+}
+
+.window-btn {
+    width: 16px;
+    height: 14px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 10px;
+    font-weight: bold;
+    padding: 0;
+    line-height: 1;
+}
+
+/* Внутренняя часть окна (где карта) */
+.window-content {
+    flex: 1;
+    padding: 2px;
+    display: flex;
+}
+
+/* Сама карта (пока заглушка) */
+.floor {
+    flex: 1;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: #ffffff;
+    color: var(--muted);
+    font-size: 13px;
+    user-select: none;
+    
+    /* Легкая сетка для ощущения миллиметровки */
+    background-image: 
+        linear-gradient(#e0e0e0 1px, transparent 1px),
+        linear-gradient(90deg, #e0e0e0 1px, transparent 1px);
+    background-size: 20px 20px;
+}
