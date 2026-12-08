@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Карточка ключа — ТимКлюч</title>
+    <link rel="icon" href="Images/Icon3.png">
+    <link rel="stylesheet" href="retro.css">
+    <link rel="stylesheet" href="panel.css">
+    <script defer src="vendor/plotly.min.js"></script>
+    <script type="module" src="js/key.js"></script>
+  </head>
+  <body>
+    <header class="header retro-frame">
+      <img src="Images/Icon3.png" alt="" class="header-logo">
+      <span class="header-title">Key Finder</span>
+      <nav aria-label="Разделы">
+        <a class="retro-btn" href="index.html" aria-current="page">Ключи</a>
+        <a class="retro-btn" href="scanners.html">Сканеры</a>
+        <a class="retro-btn" href="report.html">Отчёт</a>
+        <a class="retro-btn" href="admin.html">Справочники</a>
+      </nav>
+      <span id="health">Проверка связи…</span>
+    </header>
+    <main class="main">
+      <div class="heading">
+        <h1>Карточка ключа</h1>
+        <span id="updated"></span>
+      </div>
+      <div id="notice" role="status">Загрузка…</div>
+      <section class="window retro-frame">
+        <h2 class="window-title">Состояние ключа</h2>
+        <div class="pane">
+          <div id="detail"></div>
+        </div>
+      </section>
+      <section class="window retro-frame">
+        <h2 class="window-title">Сигнал по сканерам</h2>
+        <div class="pane">
+          <form id="range" class="toolbar">
+            <label>
+              Период
+              <select id="period" name="period">
+                <option value="15">15 минут</option>
+                <option selected value="60">Час</option>
+                <option value="1440">Сутки</option>
+                <option value="custom">Свои даты</option>
+              </select>
+            </label>
+            <label hidden>
+              С
+              <input name="from" type="datetime-local">
+            </label>
+            <label hidden>
+              По
+              <input name="to" type="datetime-local">
+            </label>
+            <button class="retro-btn">Показать</button>
+          </form>
+          <p id="chart-note"></p>
+          <div id="chart"></div>
+        </div>
+      </section>
+      <section class="window retro-frame">
+        <h2 class="window-title">Смены зон и статусов</h2>
+        <div class="pane">
+          <div id="changes"></div>
+        </div>
+      </section>
+    </main>
+  </body>
+</html>

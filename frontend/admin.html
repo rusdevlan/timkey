@@ -1,0 +1,136 @@
+<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Справочники — ТимКлюч</title>
+    <link rel="icon" href="Images/Icon3.png">
+    <link rel="stylesheet" href="retro.css">
+    <link rel="stylesheet" href="panel.css">
+    <script type="module" src="js/admin.js"></script>
+  </head>
+  <body>
+    <header class="header retro-frame">
+      <img src="Images/Icon3.png" alt="" class="header-logo">
+      <span class="header-title">Key Finder</span>
+      <nav aria-label="Разделы">
+        <a class="retro-btn" href="index.html">Ключи</a>
+        <a class="retro-btn" href="scanners.html">Сканеры</a>
+        <a class="retro-btn" href="report.html">Отчёт</a>
+        <a class="retro-btn" href="admin.html" aria-current="page">Справочники</a>
+      </nav>
+      <span id="health">Проверка связи…</span>
+    </header>
+    <main class="main">
+      <div class="heading">
+        <h1>Справочники</h1>
+        <span id="updated"></span>
+      </div>
+      <div id="notice" role="status">Загрузка…</div>
+      <section class="window retro-frame">
+        <h2 class="window-title">Зарегистрированные ключи</h2>
+        <div class="pane">
+          <div id="registry"></div>
+        </div>
+      </section>
+      <div class="forms">
+        <section class="window retro-frame">
+          <h2 class="window-title">Карточка в справочнике</h2>
+          <div class="pane">
+            <form id="key-form">
+              <label>
+                Запись
+                <select id="edit" name="edit">
+                  <option value="">Новый ключ</option>
+                </select>
+              </label>
+              <label>
+                Название
+                <input name="title" required maxlength="200">
+              </label>
+              <label>
+                Идентификатор маячка
+                <input name="beacon_id" required pattern="bcn-[0-9]+-[0-9]+" maxlength="64" placeholder="bcn-1-4">
+              </label>
+              <label>
+                Примечание
+                <textarea name="note" maxlength="1000" rows="2"></textarea>
+              </label>
+              <label class="inline">
+                <input name="active" type="checkbox" checked disabled>
+                Активен
+              </label>
+              <button class="retro-btn">Сохранить ключ</button>
+              <output role="status"></output>
+            </form>
+          </div>
+        </section>
+        <section class="window retro-frame">
+          <h2 class="window-title">Назначение комнаты</h2>
+          <div class="pane">
+            <form id="assign">
+              <label>
+                Плата
+                <select id="board" name="board"></select>
+              </label>
+              <label>
+                Комната
+                <select id="room" name="room"></select>
+              </label>
+              <button class="retro-btn">Назначить комнату</button>
+              <output role="status"></output>
+            </form>
+          </div>
+        </section>
+        <section class="window retro-frame">
+          <h2 class="window-title">Новая комната</h2>
+          <div class="pane">
+            <form id="zone-form">
+              <label>
+                Код комнаты
+                <input name="zone_id" required maxlength="64" placeholder="z_204">
+              </label>
+              <label>
+                Название
+                <input name="title" required maxlength="200">
+              </label>
+              <label>
+                Этаж
+                <input name="floor" type="number" step="1">
+              </label>
+              <button class="retro-btn">Добавить комнату</button>
+              <output role="status"></output>
+            </form>
+          </div>
+        </section>
+        <section class="window retro-frame">
+          <h2 class="window-title">Регистрация платы</h2>
+          <div class="pane">
+            <form id="new-board">
+              <label>
+                Идентификатор платы
+                <input name="scanner_id" required maxlength="64" placeholder="scanner_04">
+              </label>
+              <label>
+                Название
+                <input name="title" required maxlength="200">
+              </label>
+              <label>
+                Комната
+                <select id="new-room" name="new-room"></select>
+              </label>
+              <button class="retro-btn">Зарегистрировать плату</button>
+              <output role="status"></output>
+            </form>
+          </div>
+        </section>
+      </div>
+      <section class="window retro-frame">
+        <h2 class="window-title">Комнаты и назначенные платы</h2>
+        <div class="pane">
+          <div id="assignments"></div>
+        </div>
+      </section>
+    </main>
+  </body>
+</html>

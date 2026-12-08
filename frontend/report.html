@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Отчёт — ТимКлюч</title>
+    <link rel="icon" href="Images/Icon3.png">
+    <link rel="stylesheet" href="retro.css">
+    <link rel="stylesheet" href="panel.css">
+    <script type="module" src="js/report.js"></script>
+  </head>
+  <body>
+    <header class="header retro-frame">
+      <img src="Images/Icon3.png" alt="" class="header-logo">
+      <span class="header-title">Key Finder</span>
+      <nav aria-label="Разделы">
+        <a class="retro-btn" href="index.html">Ключи</a>
+        <a class="retro-btn" href="scanners.html">Сканеры</a>
+        <a class="retro-btn" href="report.html" aria-current="page">Отчёт</a>
+        <a class="retro-btn" href="admin.html">Справочники</a>
+      </nav>
+      <span id="health">Проверка связи…</span>
+    </header>
+    <main class="main">
+      <div class="heading">
+        <h1>Отчёт</h1>
+        <span id="updated"></span>
+      </div>
+      <div id="notice" role="status">Загрузка…</div>
+      <section class="window retro-frame">
+        <h2 class="window-title">Ключи вне покрытия</h2>
+        <div class="pane">
+          <form id="filters" class="toolbar">
+            <label>
+              Порог отсутствия, мин
+              <input name="minutes" type="number" value="10" min="1" step="1" required>
+            </label>
+            <button class="retro-btn">Применить</button>
+          </form>
+          <div id="missing"></div>
+        </div>
+      </section>
+    </main>
+  </body>
+</html>
