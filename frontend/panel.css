@@ -34,5 +34,9 @@ td a {color:#093580;font-weight:bold}td small {display:block;color:#444;margin-t
 .inline {display:flex;align-items:center}.badge {display:inline-block}
 meter {width:52px;margin-right:5px}
 #chart {min-width:0}.toolbar [hidden],[hidden]{display:none!important}
+.stat-counts {display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:8px;margin:0 0 10px}
+.stat-counts div {padding:10px 12px}
+.stat-counts dd {font-size:22px;font-weight:bold;color:var(--accent);margin:4px 0 0}
+#room-time progress {width:min(16vw,120px);vertical-align:middle;accent-color:var(--accent);margin-right:8px}
 :focus-visible {outline:2px dashed #173f99;outline-offset:2px}
 @media(max-width:650px){.forms{grid-template-columns:1fr}.header{gap:7px}nav{order:3;width:100%}.main{padding:4px 6px 24px}.toolbar label{max-width:100%}th,td{padding:6px}.heading{flex-wrap:wrap}nav a{padding:6px 8px}}

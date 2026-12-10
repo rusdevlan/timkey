@@ -1,5 +1,6 @@
 import {api} from "./api.js";
-import {$,table,seen,badge,labels,monitor,confidence} from "./common.js";
+import {$,el,table,seen,badge,labels,monitor,confidence} from "./common.js";
+import {keyStatistics,duration} from "./key-statistics.js";
 const id = new URLSearchParams(location.search).get("id");
 const range = $("range"), period = $("period");
 let selected = {minutes:60};
@@ -32,15 +33,36 @@ function chart(history) {
 }
 async function load() {
     const base = "keys/" + encodeURIComponent(id);
-    return Promise.all([api(base),api(base + "/history?" + interval()),api("zones")]);
+    const [key, history, zones] = await Promise.all([api(base),api(base + "/history?" + interval()),api("zones")]);
+    const needAnchor = !history.zone_changes.length || !history.status_changes.length;
+    const pages = needAnchor ? await Promise.all([id,key.beacon_id].map(objectId =>
+        api("events?" + new URLSearchParams({object_id:objectId,limit:500})))) : [];
+    return [key, history, zones, keyStatistics(history,pages)];
+}
+function showStatistics(stats,names) {
+    $("moves").textContent = stats.moves;
+    $("losses").textContent = stats.losses;
+    $("lost-time").textContent = duration(stats.lostMs);
+    const times = [...stats.rooms].sort((a,b) => b[1]-a[1]).map(([zone,ms]) => [names.get(zone) ?? zone,ms]);
+    for (const [label,ms] of [["Потеря сигнала",stats.lostMs],["Низкая уверенность",stats.unconfirmedMs],["Нет данных",stats.unknownMs]]) {
+        if (ms) times.push([label,ms]);
+    }
+    table("room-time",["Комната / состояние","Время","Доля периода"],times.map(([name,ms]) => {
+        const bar = el("progress"), share = ms / stats.totalMs;
+        bar.max = 1; bar.value = share; bar.setAttribute("aria-label",name);
+        const cell = el("span"); cell.append(bar,Math.round(share*100) + "%");
+        return [name,duration(ms),cell];
+    }),"Период ещё не наступил");
+    $("period-stats").hidden = false;
 }
 if (!/^\d+$/.test(id ?? "")) $("notice").textContent = "Выберите ключ на странице «Ключи».";
 else {
-    const refresh = monitor(load, async ([key,history,zones]) => {
+    const refresh = monitor(load, async ([key,history,zones,stats]) => {
         document.querySelector("h1").textContent = key.title;
         table("detail",["Маячок","Комната","Статус","Обнаружен","Уверенность","Примечание"],
             [[key.beacon_id,key.zone?.title,badge(key.status),seen(key.last_seen_at),confidence(key.confidence),key.note]]);
         const names = new Map(zones.map(z => [z.zone_id,z.title]));
+        showStatistics(stats,names);
         const changes = [...history.zone_changes.map(x => [x.at,"Комната",names.get(x.from_zone_id),names.get(x.to_zone_id)]),
             ...history.status_changes.map(x => [x.at,"Статус",labels[x.from],labels[x.to]])].sort((a,b) => b[0].localeCompare(a[0]));
         table("changes",["Время","Изменение","Было","Стало"],changes.map(([at,...rest]) => [seen(at),...rest]),"Изменений за период нет");

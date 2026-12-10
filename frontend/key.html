@@ -35,7 +35,7 @@
         </div>
       </section>
       <section class="window retro-frame">
-        <h2 class="window-title">Сигнал по сканерам</h2>
+        <h2 class="window-title">Статистика за период</h2>
         <div class="pane">
           <form id="range" class="toolbar">
             <label>
@@ -57,6 +57,19 @@
             </label>
             <button class="retro-btn">Показать</button>
           </form>
+          <div id="period-stats" hidden>
+            <dl class="stat-counts">
+              <div class="retro-inset"><dt>Перемещения</dt><dd id="moves"></dd></div>
+              <div class="retro-inset"><dt>Начавшиеся потери сигнала</dt><dd id="losses"></dd></div>
+              <div class="retro-inset"><dt>Время потери сигнала</dt><dd id="lost-time"></dd></div>
+            </dl>
+            <div id="room-time"></div>
+          </div>
+        </div>
+      </section>
+      <section class="window retro-frame">
+        <h2 class="window-title">Сигнал по сканерам</h2>
+        <div class="pane">
           <p id="chart-note"></p>
           <div id="chart"></div>
         </div>
