@@ -373,11 +373,16 @@ def say(message: str, scenario_time: float | None = None) -> None:
 class ScannerLink:
     """Подключение к брокеру от имени одного сканера, как у настоящей платы."""
 
-    def __init__(self, scanner_id: str, settings: SimSettings):
+    def __init__(self, scanner_id: str, settings: SimSettings, *, weak_wifi: bool = False):
         prefix = settings.mqtt_topic_prefix
         self.scanner_id = scanner_id
         self.observations_topic = f"{prefix}/scanners/{scanner_id}/observations"
         self.status_topic = f"{prefix}/scanners/{scanner_id}/status"
+        self.telemetry_topic = f"{prefix}/scanners/{scanner_id}/telemetry"
+        self.started_at = time.monotonic()
+        self.next_telemetry = self.started_at
+        self.ble_packets = 0
+        self.wifi_rssi_dbm = -84 if weak_wifi else -55
 
         self.connected = threading.Event()
         self.stopped = False
@@ -403,9 +408,12 @@ class ScannerLink:
         if reason_code.is_failure:
             self.last_error = str(reason_code)
             return
-        self.connected.set()
+        if self.stopped:
+            return
         # online публикуем при каждом подключении — и после обрыва тоже.
         client.publish(self.status_topic, "online", qos=1, retain=True)
+        self.next_telemetry = time.monotonic()
+        self.connected.set()
         say(f"{self.scanner_id}: подключён к брокеру, опубликован online")
 
     def _on_disconnect(self, client, userdata, flags, reason_code, properties):
@@ -420,6 +428,9 @@ class ScannerLink:
         self.client.loop_start()
 
     def publish_observation(self, message: dict) -> bool:
+        if self.stopped:
+            return False
+        self.ble_packets += message["packets"]
         if not self.connected.is_set():
             return False
         info = self.client.publish(
@@ -427,6 +438,20 @@ class ScannerLink:
         )
         self.last_publish = info
         return info.rc == mqtt.MQTT_ERR_SUCCESS
+
+    def publish_telemetry(self) -> None:
+        now = time.monotonic()
+        if self.stopped or not self.connected.is_set() or now < self.next_telemetry:
+            return
+        message = {
+            "scanner_id": self.scanner_id, "source": "simulator", "firmware_version": "sim-1.0",
+            "uptime_sec": int(now - self.started_at), "wifi_rssi_dbm": self.wifi_rssi_dbm,
+            "ble_packets": self.ble_packets, "ble_scanning": True,
+        }
+        self.last_publish = self.client.publish(
+            self.telemetry_topic, json.dumps(message), qos=0, retain=False
+        )
+        self.next_telemetry = now + 15
 
     def go_offline(self) -> None:
         """Сканер выключается: публикует offline (retain) и отключается."""
@@ -447,13 +472,14 @@ class ScannerLink:
         self.client.loop_stop()
 
 
-def connect_scanners(scanner_ids: list[str], settings: SimSettings) -> dict[str, ScannerLink]:
+def connect_scanners(scanner_ids: list[str], settings: SimSettings,
+                     weak_wifi: str | None = None) -> dict[str, ScannerLink]:
     """Подключает сканеры и ждёт подключения. Без брокера — понятная ошибка."""
     say(
         f"Брокер {settings.mqtt_host}:{settings.mqtt_port}, "
         f"пользователь {settings.sim_mqtt_username}, сканеры: {', '.join(scanner_ids)}"
     )
-    links = {scanner_id: ScannerLink(scanner_id, settings) for scanner_id in scanner_ids}
+    links = {s: ScannerLink(s, settings, weak_wifi=s == weak_wifi) for s in scanner_ids}
     for link in links.values():
         link.start(settings.mqtt_host, settings.mqtt_port)
 
@@ -488,11 +514,15 @@ def connect_scanners(scanner_ids: list[str], settings: SimSettings) -> dict[str,
 # 6. Прогон сценариев
 # =====================================================================
 
-def sleep_until(target: float) -> None:
-    """Спит до момента target (time.monotonic) без накопления сдвига."""
-    delay = target - time.monotonic()
-    if delay > 0:
-        time.sleep(delay)
+def sleep_until(target: float, links: dict[str, ScannerLink]) -> None:
+    """Диагностика идёт по реальным часам даже в длинных паузах replay."""
+    while True:
+        for link in links.values():
+            link.publish_telemetry()
+        delay = target - time.monotonic()
+        if delay <= 0:
+            return
+        time.sleep(min(delay, 1.0))
 
 
 def report_changes(previous: World | None, current: World, scenario_time: float) -> None:
@@ -593,7 +623,7 @@ def run_scenario(
             sent = failed = 0
             next_summary += SUMMARY_PERIOD_SEC
 
-        sleep_until(start + tick / speed)
+        sleep_until(start + tick / speed, links)
 
 
 def run_replay(rows: list[ReplayRow], links: dict[str, ScannerLink], speed: float) -> None:
@@ -605,7 +635,7 @@ def run_replay(rows: list[ReplayRow], links: dict[str, ScannerLink], speed: floa
 
     for index, row in enumerate(rows, start=1):
         offset = (row.at - first_at).total_seconds()
-        sleep_until(start + offset / speed)
+        sleep_until(start + offset / speed, links)
 
         # observed_at ставим текущий: старое время сервер всё равно заменил бы
         # своим (проверка MAX_CLOCK_SKEW_SEC).
@@ -650,6 +680,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--seed", type=int,
         help="зерно генератора случайных чисел — для воспроизводимого прогона",
     )
+    parser.add_argument("--weak-wifi", metavar="SCANNER_ID",
+                        help="имитировать слабый Wi-Fi (−84 дБм) на одной плате")
     args = parser.parse_args(argv)
 
     if args.speed <= 0:
@@ -692,7 +724,9 @@ def main(argv: list[str] | None = None) -> None:
         + (f", seed={args.seed}" if args.seed is not None else ""))
     print_expectations(args.scenario, settings, args.speed)
 
-    links = connect_scanners(scanner_ids, settings)
+    if args.weak_wifi and args.weak_wifi not in scanner_ids:
+        sys.exit(f"Нет сканера {args.weak_wifi} в выбранном сценарии")
+    links = connect_scanners(scanner_ids, settings, args.weak_wifi)
     rng = random.Random(args.seed)
 
     try:

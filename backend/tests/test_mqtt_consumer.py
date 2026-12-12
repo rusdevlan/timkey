@@ -15,8 +15,10 @@ os.environ.setdefault("MQTT_PASSWORD", "test_password")
 
 from app.db import Base
 from app.config import settings
-from app.models import Zone, Scanner, Key, Observation, SystemEvent
-from app.mqtt_consumer import process_observation, process_scanner_status
+from app.models import Zone, Scanner, ScannerTelemetry, Key, Observation, SystemEvent
+from app.mqtt_consumer import process_observation, process_scanner_status, process_telemetry
+from app.status_worker import update_scanner_statuses
+from app.timeutil import parse_iso
 
 
 # =========================================================
@@ -351,6 +353,59 @@ def test_inactive_beacon_is_not_saved(prepared_db):
 # =========================================================
 # 5. Тесты обработки статусов сканеров
 # =========================================================
+
+def telemetry_payload(**changes):
+    data = dict(scanner_id="scanner_test", firmware_version="1.1.0", uptime_sec=400,
+                wifi_rssi_dbm=-60, ble_packets=124, ble_scanning=True)
+    return json.dumps({**data, **changes}).encode()
+
+
+def test_telemetry_updates_one_snapshot_and_survives_reboot(prepared_db):
+    db = prepared_db
+    topic = status_topic().removesuffix("status") + "telemetry"
+    assert process_telemetry(db, topic, telemetry_payload())
+    scanner = db.get(Scanner, "scanner_test")
+    snapshot = db.query(ScannerTelemetry).one()
+    assert scanner.status == "online" and scanner.last_seen_at == snapshot.received_at
+    assert snapshot.source == "esp32" and snapshot.ble_packets == 124
+    assert process_telemetry(db, topic, telemetry_payload(uptime_sec=1, ble_packets=0))
+    assert db.query(ScannerTelemetry).one().ble_packets == 0
+    assert snapshot.uptime_sec == 1
+    assert db.query(SystemEvent).filter_by(event_type="scanner_online").count() == 1
+    assert db.query(Observation).count() == 0
+
+    timeout = parse_iso(scanner.last_seen_at) + timedelta(seconds=settings.scanner_offline_sec + 1)
+    assert update_scanner_statuses(db, timeout) == 1
+    db.commit()
+    assert snapshot.invalidated and scanner.status == "offline"
+    assert process_scanner_status(db, status_topic(), b"online")
+    assert snapshot.invalidated
+    assert process_telemetry(db, topic, telemetry_payload())
+    assert not snapshot.invalidated
+    assert process_scanner_status(db, status_topic(), b"offline")
+    assert snapshot.invalidated
+
+
+@pytest.mark.parametrize("scanner_id,body", [
+    ("scanner_test", b"{bad"),
+    ("scanner_test", telemetry_payload(scanner_id="different")),
+    ("other", telemetry_payload(scanner_id="other")),
+    ("scanner_test", telemetry_payload(ble_packets=-1)),
+    ("scanner_test", telemetry_payload(uptime_sec=2**63)),
+    ("scanner_test", telemetry_payload(ble_scanning="false")),
+    ("scanner_test", telemetry_payload(wifi_rssi_dbm=1)),
+    ("scanner_test", telemetry_payload(firmware_version="  ")),
+    ("scanner_test", telemetry_payload(source="invalid")),
+])
+def test_bad_telemetry_cannot_confirm_contact(prepared_db, scanner_id, body):
+    db = prepared_db
+    topic = f"{settings.mqtt_topic_prefix}/scanners/{scanner_id}/telemetry"
+    assert not process_telemetry(db, topic, body)
+    assert not process_telemetry(db, status_topic(), telemetry_payload())
+    assert db.get(Scanner, "scanner_test").last_seen_at is None
+    assert db.query(ScannerTelemetry).count() == 0
+    assert db.query(SystemEvent).filter_by(event_type="invalid_message").count() == 2
+
 
 def test_scanner_status_changes_and_events(prepared_db):
     """Статусы offline и online должны записываться в БД."""

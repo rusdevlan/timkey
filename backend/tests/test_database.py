@@ -14,7 +14,7 @@ os.environ.setdefault("MQTT_PASSWORD", "db-test-password")
 
 from app.db import set_sqlite_pragma
 from app.main import file_logging
-from app.models import Key, KeyStatus, Observation, Scanner, SystemEvent, Zone
+from app.models import Key, KeyStatus, Observation, Scanner, ScannerTelemetry, SystemEvent, Zone
 from app.schema import initialize_schema, require_current_schema
 from tools import export_observations, init_db
 from tools.backup_db import backup_database
@@ -116,6 +116,27 @@ def test_upgrade_keeps_autoincrement_and_checks_new_rows(engine, tmp_path):
         key.active = 2
         with pytest.raises(IntegrityError):
             db.flush()
+
+
+def test_upgrade_v1_adds_telemetry_and_keeps_scanners(engine, tmp_path):
+    initialize_schema(engine)
+    with engine.begin() as conn:
+        ScannerTelemetry.__table__.drop(conn)
+        conn.exec_driver_sql("PRAGMA user_version=1")
+        conn.exec_driver_sql("INSERT INTO zones(zone_id,title) VALUES ('z_201','Кабинет 201')")
+        conn.exec_driver_sql("INSERT INTO scanners(scanner_id,title,zone_id) VALUES ('s','Плата','z_201')")
+    with pytest.raises(RuntimeError):
+        require_current_schema(engine)
+    backup = initialize_schema(engine, tmp_path / "copies")
+    with closing(sqlite3.connect(backup)) as before:
+        assert before.execute("PRAGMA user_version").fetchone() == (1,)
+        assert before.execute("SELECT zone_id FROM scanners").fetchone() == ("z_201",)
+        assert not before.execute("SELECT name FROM sqlite_master WHERE name='scanner_telemetry'").fetchall()
+    require_current_schema(engine)
+    with Session(engine) as db:
+        assert db.get(Scanner, "s").zone_id == "z_201"
+        assert db.query(ScannerTelemetry).count() == 0
+    assert initialize_schema(engine, tmp_path / "copies") is None
 
 
 def test_unknown_schema_version_is_not_downgraded(engine, tmp_path):

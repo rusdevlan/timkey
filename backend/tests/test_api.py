@@ -1,7 +1,10 @@
 from __future__ import annotations
 
 import csv
+import json
 import os
+from types import SimpleNamespace
+from unittest.mock import Mock
 from io import StringIO
 from datetime import datetime, timedelta, timezone
 
@@ -21,8 +24,9 @@ from app.db import Base, get_db, set_sqlite_pragma
 from app.models import Key, KeyStatus, Observation, Scanner, SystemEvent, Zone
 from app.api import events, keys, reports, scanners, zones
 from app.api.utils import db_timestamp
+from app import mqtt_consumer
 from app.status_worker import process_status_iteration
-from tools.simulator import load_replay
+from tools.simulator import ScannerLink, SimSettings, load_replay
 
 
 @pytest.fixture()
@@ -179,6 +183,116 @@ def test_scanner_crud_and_zone_validation(client):
     assert update.json()["title"] == "Обновлённый"
     assert api.put("/api/scanners/missing", json={"title": "Нет"}).status_code == 404
     assert len(api.get("/api/scanners").json()) == 1
+
+
+@pytest.fixture()
+def monitored_board(client, monkeypatch):
+    api, sessions = client
+    seed_zone(sessions)
+    api.post("/api/scanners", json={"scanner_id": "s1", "title": "Плата", "zone_id": "z_lab"})
+    now = datetime(2026, 12, 12, 12, tzinfo=timezone.utc)
+    monkeypatch.setattr(scanners, "utc_now", lambda: now)
+    monkeypatch.setattr(mqtt_consumer, "utc_now", lambda: now)
+    monkeypatch.setattr(mqtt_consumer, "SessionLocal", sessions)
+    monkeypatch.setattr(scanners.settings, "scanner_telemetry_stale_sec", 45)
+    monkeypatch.setattr(scanners.settings, "scanner_weak_wifi_dbm", -75)
+    return api, sessions, now
+
+
+def test_simulator_to_mqtt_to_scanner_api(monitored_board, monkeypatch):
+    api, _, now = monitored_board
+    manager = mqtt_consumer.MQTTManager()
+    broker = Mock()
+    manager._on_connect(broker, None, None, 0, None)
+    prefix = scanners.settings.mqtt_topic_prefix
+    assert (f"{prefix}/scanners/+/telemetry", 0) in broker.subscribe.call_args.args[0]
+    link = ScannerLink("s1", SimSettings(mqtt_topic_prefix=prefix), weak_wifi=True)
+
+    def deliver(topic, payload, *, retain=False, qos=0):
+        message = SimpleNamespace(topic=topic, payload=payload.encode(), retain=retain)
+        manager._on_message(broker, None, message)
+
+    def read():
+        return api.get("/api/scanners").json()[0]
+
+    deliver(link.status_topic, "online", retain=True)
+    assert read()["status"] == "unknown"
+    deliver(link.status_topic, "offline", retain=True)
+    assert api.get("/api/scanners?hours=1").json()[0]["outages"]["disconnects"] == 0
+    deliver(link.status_topic, "online")
+    assert read()["telemetry"] is None and read()["alerts"] == []
+    link.connected.set()
+    monkeypatch.setattr(link.client, "publish", deliver)
+    link.publish_telemetry()
+    board = read()
+    assert board["telemetry"]["source"] == "simulator" and board["outages"] is None
+    assert board["alerts"] == ["weak_wifi"]
+    body = dict(scanner_id="s1", firmware_version="1.1.0", uptime_sec=10,
+                wifi_rssi_dbm=-75, ble_packets=0, ble_scanning=True)
+    deliver(link.telemetry_topic, json.dumps(body), retain=True)
+    assert read()["alerts"] == ["weak_wifi"]
+    deliver(link.telemetry_topic, json.dumps(body))
+    assert read()["alerts"] == []
+    deliver(link.telemetry_topic, json.dumps({**body, "wifi_rssi_dbm": -76, "ble_scanning": False}))
+    assert read()["alerts"] == ["ble_stopped", "weak_wifi"]
+    monkeypatch.setattr(scanners, "utc_now", lambda: now + timedelta(seconds=45))
+    assert not read()["telemetry"]["stale"]
+    monkeypatch.setattr(scanners, "utc_now", lambda: now + timedelta(seconds=46))
+    assert read()["alerts"] == ["telemetry_stale"]
+    deliver(link.status_topic, "offline")
+    assert read()["alerts"] == ["offline"] and read()["telemetry"]["stale"]
+    deliver(link.status_topic, "online")
+    assert read()["alerts"] == ["telemetry_stale"]
+
+
+def test_scanner_downtime_clips_intervals_and_counts_transitions(monitored_board):
+    api, sessions, now = monitored_board
+    with sessions.begin() as db:
+        def add(minutes, event_type, source="status_topic", board="s1"):
+            db.add(SystemEvent(object_id=board, event_type=event_type,
+                               created_at=db_timestamp(now + timedelta(minutes=minutes)),
+                               payload=json.dumps({"source": source})))
+
+        add(-70, "scanner_offline")
+        add(-55, "scanner_online")
+        add(-42, "scanner_offline")
+        add(-41, "scanner_offline")
+        add(-34, "scanner_online")
+        add(-20, "scanner_offline", board="s2")
+        add(-2, "scanner_offline", source="timeout")
+        for _ in range(60):
+            add(-1, "invalid_message")
+        add(1, "scanner_online")
+
+    assert api.get("/api/scanners?hours=1").json()[0]["outages"] == {
+        "hours": 1, "disconnects": 2, "downtime_sec": 900, "longest_sec": 480,
+        "last_disconnect_at": db_timestamp(now - timedelta(minutes=2)), "last_source": "timeout",
+    }
+    daily = api.get("/api/scanners?hours=24").json()[0]["outages"]
+    assert (daily["disconnects"], daily["downtime_sec"], daily["longest_sec"]) == (3, 1500, 900)
+    for hours in [0, 721]:
+        assert api.get(f"/api/scanners?hours={hours}").status_code == 422
+
+
+def test_scanner_period_boundaries_and_independent_boards(monitored_board):
+    api, sessions, now = monitored_board
+    for sid in ("s2", "s3", "s4"):
+        api.post("/api/scanners", json={"scanner_id": sid, "title": sid, "zone_id": "z_lab"})
+    with sessions.begin() as db:
+        for sid, seconds, status in [
+            ("s1", 3601, "offline"), ("s1", 3600, "online"),
+            ("s2", 3600, "offline"), ("s2", 0, "online"),
+            ("s3", 4000, "offline"),
+        ]:
+            db.add(SystemEvent(object_id=sid, event_type="scanner_" + status,
+                               created_at=db_timestamp(now - timedelta(seconds=seconds))))
+    result = {s["scanner_id"]: s["outages"] for s in api.get("/api/scanners?hours=1").json()}
+    assert result["s1"] == result["s4"]
+    assert result["s1"]["last_disconnect_at"] is None
+    assert result["s2"]["disconnects"] == 1
+    assert result["s3"]["disconnects"] == 0
+    assert result["s2"]["downtime_sec"] == result["s3"]["downtime_sec"] == 3600
+    assert result["s3"]["last_disconnect_at"] == db_timestamp(now - timedelta(seconds=4000))
 
 
 def test_missing_report_includes_stale_and_no_data_but_not_recent_in_zone(client):

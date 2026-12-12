@@ -1,5 +1,5 @@
 -- ТимКлюч: схема базы данных (SQLite 3)
--- Контрольная точка 1. Время хранится в UTC в формате ISO 8601.
+-- Версия схемы 2. Время хранится в UTC в формате ISO 8601.
 
 PRAGMA foreign_keys = ON;
 PRAGMA journal_mode = WAL;
@@ -22,6 +22,19 @@ CREATE TABLE scanners (
                  CHECK (status IN ('online','offline','unknown')),
     last_seen_at TEXT,                             -- время последнего сообщения
     created_at   TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now'))
+);
+
+-- Последнее измерение от каждой платы
+CREATE TABLE scanner_telemetry (
+    scanner_id       TEXT PRIMARY KEY REFERENCES scanners(scanner_id) ON DELETE CASCADE,
+    received_at      TEXT NOT NULL,
+    source           TEXT NOT NULL CHECK (source IN ('esp32','simulator')),
+    firmware_version TEXT NOT NULL,
+    uptime_sec       INTEGER NOT NULL CHECK (uptime_sec >= 0),
+    wifi_rssi_dbm    INTEGER NOT NULL CHECK (wifi_rssi_dbm BETWEEN -127 AND 0),
+    ble_packets      INTEGER NOT NULL CHECK (ble_packets >= 0),
+    ble_scanning     INTEGER NOT NULL CHECK (ble_scanning IN (0,1)),
+    invalidated      INTEGER NOT NULL DEFAULT 0 CHECK (invalidated IN (0,1))
 );
 
 -- Карточки контролируемых связок ключей
@@ -78,4 +91,4 @@ CREATE TABLE system_events (
 );
 CREATE INDEX ix_events_object_time ON system_events (object_id, created_at);
 
-PRAGMA user_version = 1;
+PRAGMA user_version = 2;

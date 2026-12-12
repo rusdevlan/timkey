@@ -9,6 +9,7 @@ import os
 import random
 import re
 import sys
+from unittest.mock import Mock
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from statistics import median
@@ -23,7 +24,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 
 import simulator as sim  # noqa: E402
 
-from app.schemas import ObservationMessage  # noqa: E402
+from app.schemas import ObservationMessage, TelemetryMessage  # noqa: E402
 from app.zone_engine import (  # noqa: E402
     ObservationSample,
     PreviousZoneState,
@@ -98,6 +99,26 @@ def test_topics_follow_contract():
 
     assert link.observations_topic == "timkey/scanners/scanner_03/observations"
     assert link.status_topic == "timkey/scanners/scanner_03/status"
+    assert link.telemetry_topic == "timkey/scanners/scanner_03/telemetry"
+
+
+def test_telemetry_during_replay_gap_until_shutdown(monkeypatch):
+    clock = [0.0]
+    monkeypatch.setattr(sim.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(sim.time, "sleep", lambda delay: clock.__setitem__(0, clock[0] + delay))
+    link = sim.ScannerLink("scanner_02", sim.SimSettings(), weak_wifi=True)
+    link.client = Mock()
+    link.connected.set()
+    link.publish_observation({"packets": 3})
+    sim.sleep_until(31, {"scanner_02": link})
+    link.go_offline()
+    sim.sleep_until(60, {"scanner_02": link})
+    calls = [c for c in link.client.publish.call_args_list if c.args[0] == link.telemetry_topic]
+    assert all(c.kwargs == {"retain": False, "qos": 0} for c in calls)
+    messages = [TelemetryMessage.model_validate_json(c.args[1]) for c in calls]
+    assert [m.uptime_sec for m in messages] == [0, 15, 30]
+    assert all(m.source == "simulator" and m.ble_packets == 3 and m.wifi_rssi_dbm == -84 for m in messages)
+    assert link.client.publish.call_args.args == (link.status_topic, "offline")
 
 
 # =========================================================

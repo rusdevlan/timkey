@@ -25,6 +25,26 @@ class Scanner(Base):
     created_at = Column(String, nullable=False, server_default=UTC_NOW)
 
 
+class ScannerTelemetry(Base):
+    """Последний снимок диагностики, одна строка на плату."""
+    __tablename__ = "scanner_telemetry"
+    __table_args__ = (
+        CheckConstraint("source IN ('esp32','simulator')"),
+        CheckConstraint("uptime_sec >= 0 AND ble_packets >= 0"),
+        CheckConstraint("wifi_rssi_dbm BETWEEN -127 AND 0"),
+        CheckConstraint("ble_scanning IN (0,1) AND invalidated IN (0,1)"),
+    )
+    scanner_id = Column(String, ForeignKey("scanners.scanner_id", ondelete="CASCADE"), primary_key=True)
+    received_at = Column(String, nullable=False)
+    source = Column(String, nullable=False)
+    firmware_version = Column(String, nullable=False)
+    uptime_sec = Column(Integer, nullable=False)
+    wifi_rssi_dbm = Column(Integer, nullable=False)
+    ble_packets = Column(Integer, nullable=False)
+    ble_scanning = Column(Integer, nullable=False)
+    invalidated = Column(Integer, nullable=False, server_default=text("0"))
+
+
 class Key(Base):
     __tablename__ = "keys"
     __table_args__ = (CheckConstraint("active IN (0,1)"), {"sqlite_autoincrement": True})

@@ -1,4 +1,5 @@
 import os
+from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 # Вычисляем абсолютный путь к корню проекта (папка Timkey)
@@ -25,6 +26,8 @@ class Settings(BaseSettings):
     status_unconfirmed_sec: int = 600
     status_recalc_period_sec: int = 5
     scanner_offline_sec: int = 60
+    scanner_telemetry_stale_sec: int = Field(default=45, ge=1)
+    scanner_weak_wifi_dbm: int = Field(default=-75, ge=-127, le=0)
     max_clock_skew_sec: int = 5
 
     # Указываем точный путь к .env

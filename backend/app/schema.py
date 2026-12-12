@@ -11,13 +11,13 @@ from app.models import Key, KeyStatus
 from app.timeutil import to_iso, utc_now
 from tools.backup_db import backup_database
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 
 def require_current_schema(engine: Engine) -> None:
     with engine.connect() as conn:
         if conn.exec_driver_sql("PRAGMA user_version").scalar_one() != SCHEMA_VERSION:
-            raise RuntimeError("Проверьте DB_PATH и выполните python tools/init_db.py из backend")
+            raise RuntimeError("Проверьте DB_PATH и выполните python tools/init_db.py --schema-only из backend")
 
 
 def _rebuild_legacy_tables(conn: Connection, existing: set[str]) -> None:
@@ -90,14 +90,16 @@ def initialize_schema(engine: Engine, backup_dir: Path = PROJECT_ROOT / "backups
         if not conn.connection.driver_connection.in_transaction:
             conn.exec_driver_sql("BEGIN IMMEDIATE")
         version = conn.exec_driver_sql("PRAGMA user_version").scalar_one()
-        if version not in (0, SCHEMA_VERSION):
+        if version not in (0, 1, SCHEMA_VERSION):
             raise RuntimeError(f"Неподдерживаемая версия БД {version}")
         existing = set(inspect(conn).get_table_names())
-        if version == 0 and existing:
+        if version < SCHEMA_VERSION and existing:
             backup = backup_database(Path(engine.url.database), backup_dir)
             print(f"Копия до обновления сохранена в {backup}")
+        if version == 0 and existing:
             _rebuild_legacy_tables(conn, existing)
         else:
+            # Для версии 1 достаточно добавить таблицу последних измерений.
             Base.metadata.create_all(conn)
         with Session(bind=conn) as db, db.begin():
             repair_key_statuses(db)

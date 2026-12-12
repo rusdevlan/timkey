@@ -25,6 +25,7 @@ from app.models import (
     KeyStatus,
     Observation,
     Scanner,
+    ScannerTelemetry,
 )
 from app.timeutil import parse_iso, to_iso, utc_now
 from app.zone_engine import (
@@ -286,6 +287,9 @@ def update_scanner_statuses(
         if seconds_since_seen > offline_threshold:
 
             scanner.status = "offline"
+            snapshot = db.get(ScannerTelemetry, scanner.scanner_id)
+            if snapshot:
+                snapshot.invalidated = 1
 
             add_system_event(
                 db=db,

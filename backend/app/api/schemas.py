@@ -165,12 +165,35 @@ class ScannerUpdate(APIModel):
         return self
 
 
+class ScannerSnapshot(APIModel):
+    received_at: str
+    source: str
+    firmware_version: str
+    uptime_sec: int
+    wifi_rssi_dbm: int
+    ble_packets: int
+    ble_scanning: bool
+    stale: bool
+
+
+class ScannerOutages(APIModel):
+    hours: int
+    disconnects: int
+    downtime_sec: int
+    longest_sec: int
+    last_disconnect_at: str | None
+    last_source: str | None
+
+
 class ScannerRead(APIModel):
     scanner_id: str
     title: str
     zone: ZoneShort
     status: str
     last_seen_at: str | None = None
+    telemetry: ScannerSnapshot | None = None
+    outages: ScannerOutages | None = None
+    alerts: list[str] = Field(default_factory=list)
 
 
 class ObservationRead(APIModel):

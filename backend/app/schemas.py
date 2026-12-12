@@ -1,5 +1,18 @@
-from pydantic import BaseModel, Field
-from typing import Optional
+from pydantic import BaseModel, ConfigDict, Field
+from typing import Literal, Optional
+
+
+class TelemetryMessage(BaseModel):
+    model_config = ConfigDict(strict=True, str_strip_whitespace=True)
+
+    scanner_id: str = Field(min_length=1, max_length=64)
+    source: Literal["esp32", "simulator"] = "esp32"
+    firmware_version: str = Field(min_length=1, max_length=64)
+    uptime_sec: int = Field(ge=0, le=2**63 - 1)
+    wifi_rssi_dbm: int = Field(ge=-127, le=0)
+    ble_packets: int = Field(ge=0, le=2**63 - 1)
+    ble_scanning: bool
+
 
 class ObservationMessage(BaseModel):
     """

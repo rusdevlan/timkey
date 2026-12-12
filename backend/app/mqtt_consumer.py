@@ -10,8 +10,8 @@ from sqlalchemy.orm import Session
 
 from app.config import settings
 from app.db import SessionLocal, begin_transaction
-from app.models import Scanner, Key, Observation, SystemEvent
-from app.schemas import ObservationMessage
+from app.models import Scanner, ScannerTelemetry, Key, Observation, SystemEvent
+from app.schemas import ObservationMessage, TelemetryMessage
 from app.timeutil import parse_iso, to_iso, utc_now
 
 
@@ -75,6 +75,46 @@ def add_system_event(
             ),
         )
     )
+
+
+def mark_online(db: Session, scanner: Scanner, received_at: datetime, source: str) -> None:
+    scanner.last_seen_at = to_iso(received_at)
+    if scanner.status != "online":
+        scanner.status = "online"
+        add_system_event(db, "scanner_online", scanner.scanner_id, {"source": source})
+
+
+def process_telemetry(db: Session, topic: str, payload: bytes) -> bool:
+    """Проверяем источник до обновления времени контакта и последнего снимка."""
+    parts = topic.split("/")
+    scanner_id = parts[2] if len(parts) == 4 else None
+
+    def reject(reason: str) -> bool:
+        add_system_event(db, "invalid_message", scanner_id, {"topic": topic, "reason": reason})
+        db.commit()
+        return False
+
+    if (not scanner_id or parts[:2] != [settings.mqtt_topic_prefix, "scanners"]
+            or parts[3] != "telemetry"):
+        return reject("Unexpected telemetry topic")
+    try:
+        message = TelemetryMessage.model_validate_json(payload)
+    except ValidationError:
+        return reject("Invalid telemetry payload")
+    if scanner_id != message.scanner_id:
+        return reject("Telemetry scanner_id mismatch")
+
+    begin_transaction(db, write=True)
+    scanner = db.get(Scanner, scanner_id)
+    if scanner is None:
+        return reject("Unknown scanner")
+    now = utc_now()
+    mark_online(db, scanner, now, "telemetry")
+    db.merge(ScannerTelemetry(
+        **message.model_dump(), received_at=to_iso(now), invalidated=0,
+    ))
+    db.commit()
+    return True
 
 
 # =========================================================
@@ -274,23 +314,7 @@ def process_observation(
         )
     )
 
-    # Обновляем время последнего сообщения сканера.
-    scanner.last_seen_at = to_iso(received_at)
-
-    # Если сканер ранее был offline или unknown,
-    # переводим его в online.
-    if scanner.status != "online":
-
-        scanner.status = "online"
-
-        add_system_event(
-            db,
-            event_type="scanner_online",
-            object_id=scanner.scanner_id,
-            payload={
-                "source": "observation",
-            },
-        )
+    mark_online(db, scanner, received_at, "observation")
 
     db.commit()
 
@@ -391,24 +415,16 @@ def process_scanner_status(
         db.commit()
         return False
 
-    # Сообщение online подтверждает связь со сканером.
-    # Обновляем время контакта даже при неизменном статусе.
     if status == "online":
-        scanner.last_seen_at = to_iso(utc_now())
-
-    # Событие создаём только при фактической смене статуса.
-    if scanner.status != status:
-
-        scanner.status = status
-
-        add_system_event(
-            db,
-            event_type=f"scanner_{status}",
-            object_id=scanner_id,
-            payload={
-                "source": "status_topic",
-            },
-        )
+        mark_online(db, scanner, utc_now(), "status_topic")
+    elif scanner.status != "offline":
+        previous = scanner.status
+        scanner.status = "offline"
+        snapshot = db.get(ScannerTelemetry, scanner_id)
+        if snapshot:
+            snapshot.invalidated = 1
+        add_system_event(db, "scanner_offline", scanner_id,
+                         {"source": "status_topic", "previous": previous})
 
     db.commit()
 
@@ -492,6 +508,7 @@ class MQTTManager:
                     "/scanners/+/status",
                     0,
                 ),
+                (f"{settings.mqtt_topic_prefix}/scanners/+/telemetry", 0),
             ]
 
             # Подписки выполняются при каждом подключении.
@@ -558,7 +575,16 @@ class MQTTManager:
 
         try:
 
-            if msg.topic.endswith("/observations"):
+            # Сохранённое брокером online не подтверждает текущую связь.
+            if getattr(msg, "retain", False) and (
+                msg.topic.endswith("/telemetry") or
+                (msg.topic.endswith("/status") and msg.payload.strip().lower() == b"online")
+            ):
+                return
+
+            if msg.topic.endswith("/telemetry"):
+                process_telemetry(db, msg.topic, msg.payload)
+            elif msg.topic.endswith("/observations"):
 
                 process_observation(
                     db,
