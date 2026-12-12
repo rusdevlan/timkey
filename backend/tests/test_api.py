@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import csv
 import os
+from io import StringIO
 from datetime import datetime, timedelta, timezone
 
 # The project settings require MQTT credentials even when only API routers are tested.
@@ -20,6 +22,7 @@ from app.models import Key, KeyStatus, Observation, Scanner, SystemEvent, Zone
 from app.api import events, keys, reports, scanners, zones
 from app.api.utils import db_timestamp
 from app.status_worker import process_status_iteration
+from tools.simulator import load_replay
 
 
 @pytest.fixture()
@@ -270,6 +273,11 @@ def test_history_validates_range_and_caps_observations(client):
     points = response.json()["observations"]
     assert points[0]["observed_at"] == (now - timedelta(seconds=5001)).isoformat().replace("+00:00", "Z")
     assert points[-1]["observed_at"] == (now - timedelta(seconds=1)).isoformat().replace("+00:00", "Z")
+    period = {"from": start, "to": end}
+    report = api.get("/api/reports/analytics", params=period).json()
+    assert report["keys"][0]["signals"][0]["observations"] == 5001
+    raw = api.get("/api/reports/observations.csv", params=period)
+    assert len(list(csv.DictReader(StringIO(raw.content.decode("utf-8-sig"))))) == 5001
 
 
 @pytest.fixture()
@@ -375,3 +383,71 @@ def test_events_filter_and_newest_first(client):
     assert response.status_code == 200
     assert len(response.json()) == 1
     assert response.json()[0]["event_type"] == "scanner_offline"
+
+
+PERIOD = {"from": "2026-10-28T13:00:00+03:00", "to": "2026-10-28T10:01:00Z"}
+
+
+def test_analytics_splits_scanners_and_keys(tracked_key):
+    api, sessions, key_id = tracked_key
+    second = seed_key(sessions, beacon_id="bcn-1-2", title="Второй")
+    with sessions.begin() as db:
+        db.add(Scanner(scanner_id="scanner_02", title="Вторая плата", zone_id="z_lab"))
+        db.flush()
+        for beacon, rssi in [("bcn-1-1", -70), ("bcn-1-1", -80), ("bcn-1-2", -42)]:
+            db.add(Observation(beacon_id=beacon, scanner_id="scanner_02", zone_id="z_lab",
+                               observed_at=PERIOD["to"], received_at=PERIOD["to"], rssi_dbm=rssi, packets=2))
+    data = api.get("/api/reports/analytics", params=PERIOD).json()
+    assert data["from"] == "2026-10-28T10:00:00Z"
+    first, other = data["keys"]
+    assert first["key_id"] == key_id and other["key_id"] == second
+    assert first["signals"][0]["stddev_dbm"] == 0
+    assert other["signals"] == []
+    assert first["status_changes"][0]["to"] == "in_zone"
+    later = {"from": PERIOD["to"], "to": "2026-10-28T10:01:00.500Z"}
+    first, other = api.get("/api/reports/analytics", params=later).json()["keys"]
+    assert first["initial_zone_id"] == "z_lab" and first["initial_status"] == "in_zone"
+    assert first["status_changes"] == first["zone_changes"] == []
+    assert first["signals"] == [{
+        "scanner_id": "scanner_02", "scanner_title": "Вторая плата", "observations": 2,
+        "packets": 4, "min_dbm": -80, "max_dbm": -70, "mean_dbm": -75, "stddev_dbm": 5,
+    }]
+    assert other["signals"][0]["stddev_dbm"] is None
+    assert api.get("/api/reports/analytics", params={**later, "key_id": second}).json()["keys"] == [other]
+
+
+def test_export_is_ordered_filtered_and_can_be_replayed(tracked_key, tmp_path):
+    api, sessions, key_id = tracked_key
+    seed_key(sessions, beacon_id="bcn-1-2")
+    with sessions.begin() as db:
+        for second, beacon, rssi in [(60, 1, -70), (8, 1, -80), (4, 2, -40), (3, 1, -45), (3, 1, -65)]:
+            stamp = (datetime(2026, 10, 28, 10, tzinfo=timezone.utc) + timedelta(seconds=second)).strftime(
+                "%Y-%m-%dT%H:%M:%SZ")
+            db.add(Observation(beacon_id=f"bcn-1-{beacon}", scanner_id="scanner_01", zone_id="z_lab",
+                               observed_at=stamp, received_at=stamp, rssi_dbm=rssi, packets=3))
+    params = {**PERIOD, "key_id": key_id, "from": "2026-10-28T10:00:00.100Z"}
+    response = api.get("/api/reports/observations.csv", params=params)
+    assert response.headers["content-type"].startswith("text/csv")
+    assert "attachment" in response.headers["content-disposition"]
+    lines = response.content.decode("utf-8-sig").splitlines()
+    assert lines[0] == "observed_at,scanner_id,zone_id,beacon_id,rssi_dbm,packets"
+    assert [int(r["rssi_dbm"]) for r in csv.DictReader(lines)] == [-45, -65, -80]
+    path = tmp_path / "replay.csv"
+    path.write_bytes(response.content)
+    replay = load_replay(path)
+    assert (replay[-1].at - replay[0].at).total_seconds() == 5
+    assert all(r.beacon_id == "bcn-1-1" and r.packets == 3 for r in replay)
+
+
+@pytest.mark.parametrize("endpoint", ["analytics", "observations.csv"])
+def test_report_validation_and_empty_period(client, endpoint):
+    api, _ = client
+    url = "/api/reports/" + endpoint
+    assert api.get(url, params={**PERIOD, "from": "bad"}).status_code == 422
+    assert api.get(url, params={**PERIOD, "from": PERIOD["to"]}).status_code == 422
+    assert api.get(url, params={**PERIOD, "key_id": 88}).status_code == 404
+    empty = api.get(url, params=PERIOD)
+    if endpoint == "analytics":
+        assert empty.json()["keys"] == []
+    else:
+        assert len(empty.content.decode("utf-8-sig").splitlines()) == 1

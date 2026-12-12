@@ -195,18 +195,44 @@ class StatusChange(APIModel):
     model_config = ConfigDict(extra="forbid", populate_by_name=True)
 
 
-class KeyHistory(APIModel):
+class KeyTransitions(APIModel):
     key_id: int
-    from_: str = Field(alias="from")
-    to: str
     initial_zone_id: str | None = None
     initial_status: str | None = None
     zone_changes: list[ZoneChange]
     status_changes: list[StatusChange]
+
+
+class KeyHistory(KeyTransitions):
+    from_: str = Field(alias="from")
+    to: str
     observations: list[ObservationRead]
     observations_truncated: bool
 
     model_config = ConfigDict(extra="forbid", populate_by_name=True)
+
+
+class SignalSummary(APIModel):
+    scanner_id: str
+    scanner_title: str
+    observations: int
+    packets: int
+    min_dbm: int
+    max_dbm: int
+    mean_dbm: float
+    stddev_dbm: float | None
+
+
+class KeyAnalytics(KeyTransitions):
+    title: str
+    beacon_id: str
+    signals: list[SignalSummary]
+
+
+class AnalyticsReport(APIModel):
+    from_: str = Field(alias="from")
+    to: str
+    keys: list[KeyAnalytics]
 
 
 class EventRead(APIModel):

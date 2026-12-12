@@ -16,7 +16,7 @@ from app.db import set_sqlite_pragma
 from app.main import file_logging
 from app.models import Key, KeyStatus, Observation, Scanner, SystemEvent, Zone
 from app.schema import initialize_schema, require_current_schema
-from tools import init_db
+from tools import export_observations, init_db
 from tools.backup_db import backup_database
 from tools.seed import seed_pilot
 
@@ -188,3 +188,26 @@ def test_rotating_log_keeps_one_handler_per_start(tmp_path):
         with file_logging(tmp_path):
             logging.getLogger("timkey.test").info("Проверка")
     assert (tmp_path / "timkey.log").read_text(encoding="utf-8").count("Проверка") == 2
+
+
+def test_csv_command_preserves_existing_file_and_validates_dates(engine, tmp_path, monkeypatch):
+    initialize_schema(engine)
+    monkeypatch.setattr(export_observations, "engine", engine)
+    monkeypatch.setattr(export_observations, "SessionLocal", sessionmaker(bind=engine))
+    monkeypatch.setattr(export_observations, "DB_FILE", Path(engine.url.database))
+    with Session(engine) as db, db.begin():
+        seed_pilot(db)
+        db.add(Observation(beacon_id="bcn-1-1", scanner_id="scanner_01", zone_id="z_storage",
+                           observed_at="2026-01-01T10:00:00Z", received_at="2026-01-01T10:00:00Z",
+                           rssi_dbm=-65, packets=2))
+    path = tmp_path / "опыт.csv"
+    args = ["--from", "2026-01-01T10:00:00Z", "--to", "2026-01-01T11:00:00Z", "--out", str(path)]
+    with pytest.raises(SystemExit):
+        export_observations.main([*args, "--to", "bad"])
+    assert not path.exists()
+    export_observations.main(args)
+    with pytest.raises(SystemExit):
+        export_observations.main(args)
+    assert path.read_text(encoding="utf-8-sig").splitlines()[1:] == [
+        "2026-01-01T10:00:00Z,scanner_01,z_storage,bcn-1-1,-65,2"
+    ]

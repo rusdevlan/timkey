@@ -1,7 +1,6 @@
 from __future__ import annotations
 
-from datetime import timedelta
-from operator import ge, gt
+from datetime import datetime, timedelta
 from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -11,6 +10,7 @@ from sqlalchemy.orm import Session
 from app.db import begin_transaction, get_db
 from app.key_state import reset_tracking
 from app.models import Key, KeyStatus, Observation, SystemEvent, Zone
+from app.observations import period_filters
 from app.api.schemas import (
     KeyCreate, KeyHistory, KeyRead, KeyUpdate, ObservationRead,
     StatusChange, ZoneChange, ZoneShort,
@@ -172,18 +172,12 @@ def get_key_history(
     if start_dt is None or end_dt is None or start_dt >= end_dt:
         raise HTTPException(status_code=422, detail="Параметр 'from' должен быть раньше 'to'")
 
-    # Наблюдения и события хранятся с точностью до секунды.
-    # При дробном начале пропускаем точку в начале этой секунды.
-    after_start = gt if start_dt.microsecond else ge
-    start_db = db_timestamp(start_dt)
-    end_db = db_timestamp(end_dt)
     history = db.query(
         Observation.observed_at, Observation.scanner_id, Observation.zone_id,
         Observation.rssi_dbm, Observation.packets,
     ).filter(
         Observation.beacon_id == key.beacon_id,
-        after_start(Observation.observed_at, start_db),
-        Observation.observed_at <= end_db,
+        *period_filters(Observation.observed_at, start_dt, end_dt, include_end=True),
     )
     count = history.count()
     ordered = history.order_by(Observation.observed_at.asc(), Observation.id.asc())
@@ -203,16 +197,26 @@ def get_key_history(
         packets=item.packets,
     ) for item in observations]
 
-    key_events = db.query(SystemEvent).filter(
-        SystemEvent.object_id.in_([str(key_id), key.beacon_id]),
+    return KeyHistory(
+        **key_transitions(db, key, start_dt, end_dt, include_end=True),
+        **{"from": api_timestamp(start_dt), "to": api_timestamp(end_dt)},
+        observations=observation_items,
+        observations_truncated=truncated,
     )
-    in_period = after_start(SystemEvent.created_at, start_db)
+
+
+def key_transitions(db: Session, key: Key, start: datetime, end: datetime,
+                    *, include_end: bool = False) -> dict:
+    """Общие для карточки и отчёта переходы, включая состояние на начало."""
+    key_events = db.query(SystemEvent).filter(
+        SystemEvent.object_id.in_([str(key.key_id), key.beacon_id]),
+    )
+    after_start, before_end = period_filters(SystemEvent.created_at, start, end, include_end=include_end)
     events = (
         key_events
         .filter(
             SystemEvent.event_type.in_(["zone_changed", "status_changed"]),
-            in_period,
-            SystemEvent.created_at <= end_db,
+            after_start, before_end,
         )
         .order_by(SystemEvent.created_at.asc(), SystemEvent.id.asc())
         .all()
@@ -237,19 +241,16 @@ def get_key_history(
             ))
 
     def previous_value(event_type: str, *fields: str):
-        event = (key_events.filter(SystemEvent.event_type == event_type, ~in_period)
+        event = (key_events.filter(SystemEvent.event_type == event_type, ~after_start)
                  .order_by(SystemEvent.created_at.desc(), SystemEvent.id.desc()).first())
         return first_present(parse_event_payload(event.payload), *fields) if event else None
 
-    return KeyHistory(
-        key_id=key_id,
-        **{"from": api_timestamp(start_dt), "to": api_timestamp(end_dt)},
+    return dict(
+        key_id=key.key_id,
         initial_zone_id=zone_changes[0].from_zone_id if zone_changes else previous_value(
             "zone_changed", "to_zone_id", "new_zone_id", "to", "new"),
         initial_status=status_changes[0].from_ if status_changes else previous_value(
             "status_changed", "to", "new_status", "current", "new_value"),
         zone_changes=zone_changes,
         status_changes=status_changes,
-        observations=observation_items,
-        observations_truncated=truncated,
     )
