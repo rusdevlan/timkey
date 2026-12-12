@@ -7,6 +7,7 @@
     <link rel="icon" href="Images/Icon3.png">
     <link rel="stylesheet" href="retro.css">
     <link rel="stylesheet" href="panel.css">
+    <link rel="stylesheet" href="scanners.css">
     <script type="module" src="js/scanners.js"></script>
   </head>
   <body>
@@ -30,9 +31,33 @@
       </div>
       <div id="notice" role="status">Загрузка…</div>
       <section class="window retro-frame">
-        <h2 class="window-title">Платы и комнаты</h2>
+        <h2 class="window-title">Диагностика плат</h2>
         <div class="pane">
+          <div class="toolbar diagnostics">
+            <strong id="summary" aria-live="polite"></strong>
+            <button type="button" class="retro-btn" id="notify" aria-pressed="false" hidden>Включить уведомления</button>
+          </div>
+          <div id="permission" role="status"></div>
+          <div id="changes" role="status"></div>
           <div id="boards"></div>
+          <p class="note">Время работы и пакеты BLE считаются с запуска платы. Wi-Fi показывает уровень сигнала точки доступа.</p>
+        </div>
+      </section>
+      <section class="window retro-frame">
+        <h2 class="window-title">Отключения и простой</h2>
+        <div class="pane">
+          <div class="toolbar">
+            <label class="inline">Период
+              <select id="period">
+                <option value="1">Последний час</option>
+                <option value="24" selected>Последние сутки</option>
+                <option value="168">7 дней</option>
+                <option value="720">30 дней</option>
+              </select>
+            </label>
+            <span class="note">Учитывается время без связи в выбранном периоде, включая текущий простой.</span>
+          </div>
+          <div id="outages"></div>
         </div>
       </section>
       <section class="window retro-frame">

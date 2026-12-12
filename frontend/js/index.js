@@ -2,6 +2,7 @@ import {api} from "./api.js";
 import {$,el,table,link,seen,badge,labels,keyLabels,choices,monitor,confidence} from "./common.js";
 import {overview,matchesStatus} from "./floor-plan.js";
 import {createFloor} from "./floor-view.js";
+import {problems,warningText} from "./equipment.js";
 
 let keys = [];
 const floor = createFloor(zoneId => {
@@ -29,12 +30,14 @@ function showOverview(boards) {
     $("disabled-count").textContent = stats.total > stats.active ? "Выкл. "+(stats.total-stats.active) : "";
     $("online").textContent = stats.online+" / "+stats.boards;
     $("lost").parentElement.classList.toggle("alert",stats.lost > 0);
-    $("online").parentElement.classList.toggle("alert",stats.online < stats.boards);
+    const affected = boards.filter(b => problems(b).length);
+    $("online").parentElement.classList.toggle("alert",affected.length > 0);
     const issues = [
-        ...boards.filter(b => b.status !== "online").map(b => {
+        ...affected.map(b => {
             const a = el("a",b.title);
             a.href = "scanners.html";
-            return [a,badge(b.status),b.zone.title];
+            const state = b.status === "online" ? el("span",warningText(b),"badge temporarily_lost") : badge(b.status);
+            return [a,state,b.zone.title];
         }),
         ...keys.filter(k => k.active && k.status !== "in_zone")
             .map(k => [link(k),badge(k.status),k.zone?.title])

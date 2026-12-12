@@ -1,0 +1,36 @@
+.diagnostics {align-items:center;justify-content:space-between}
+#summary {color:var(--accent)}
+#boards {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,320px),1fr));gap:10px}
+.board {padding:13px;overflow-wrap:anywhere;display:flex;flex-direction:column;gap:8px}
+.board header,.board .location {display:flex;align-items:baseline;gap:6px;justify-content:space-between;flex-wrap:wrap}
+.board h3 {margin:0;color:var(--accent);font-size:17px}
+.board .location {font-size:14px}
+.board code {font-size:13px;color:#444}
+.board dl {display:grid;grid-template-columns:1fr 1fr;gap:1px;background:#ccd3df;border:1px solid #ccd3df;margin:0}
+.board dl div {background:#f1f4fa;padding:7px 9px}
+.board dt,.note,.board footer,#permission {font-size:13px;color:#383838;line-height:1.45}
+.board dd {font-size:15px;margin:2px 0 0;font-weight:bold;font-variant-numeric:tabular-nums}
+.board dd.warn {color:#982516}
+.board.stale dl div {color:#555;background:#eee}
+.board .signal {display:inline-flex;align-items:end;gap:2px;height:13px;margin-right:7px}
+.signal i {width:4px;background:#cacaca}
+.signal .filled {background:#22763c}
+.warn .signal .filled {background:#b33622}
+.stale .signal .filled {background:#666}
+.board footer {display:flex;justify-content:space-between;flex-wrap:wrap;column-gap:10px;margin-top:auto}
+.indicator {font-size:14px;padding:6px 8px;border-left:4px solid #278346;background:#e8f4e8}
+.indicator.issue {background:#fff1c6;border-color:#c58110}
+.indicator.offline {background:#fae3e1;border-color:#b93630}
+.indicator.waiting {background:#efefef;border-color:#888}
+.note {margin:8px 0 0}
+.toolbar .note {margin:0}
+#permission:not(:empty),#changes:not(:empty) {margin:0 0 10px}
+#changes:not(:empty) {background:#e8eefc;padding:7px 9px;color:var(--accent)}
+#outages td,#events td {overflow-wrap:anywhere;min-width:105px}
+#outages time,#events time {white-space:nowrap}
+#events td:last-child {min-width:180px}
+@media(max-width:500px){
+    .board {padding:10px}
+    .board dl div {padding:6px}
+    .board dd {font-size:14px}
+}
