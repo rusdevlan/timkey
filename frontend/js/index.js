@@ -1,5 +1,5 @@
 import {api} from "./api.js";
-import {$,el,table,link,seen,badge,labels,choices,monitor,confidence} from "./common.js";
+import {$,el,table,link,seen,badge,keyLabels,choices,monitor,confidence} from "./common.js";
 let keys = [];
 function filter() {
     const q = $("query").value.trim().toLowerCase();
@@ -10,7 +10,7 @@ function filter() {
         [link(k),k.zone?.title,badge(k.status),seen(k.last_seen_at),confidence(k.confidence),
          k.battery_percent == null ? "—" : k.battery_percent + "%"]),keys.length ? "По вашему запросу ключей нет" : "Ключи не зарегистрированы");
 }
-choices($("status"),Object.entries(labels).slice(0,5),"Все статусы");
+choices($("status"),Object.entries(keyLabels),"Все статусы");
 for (const id of ["query","zone","status"]) $(id).addEventListener("input",filter);
 monitor(() => Promise.all([api("keys"),api("zones")]), ([data,zones]) => {
     keys = data;

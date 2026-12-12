@@ -28,14 +28,16 @@ export function keyStatistics(history, pages = [], now = Date.now()) {
     const start = Date.parse(history.from);
     const end = Math.max(start, Math.min(now, Date.parse(history.to)));
     const rooms = new Map();
-    let moves = 0, losses = 0, lostMs = 0, unconfirmedMs = 0, unknownMs = 0;
+    let moves = 0, losses = 0, lostMs = 0, unconfirmedMs = 0, unknownMs = 0, inactiveMs = 0;
     // Конечный переход помогает восстановить состояние слева, но принадлежит
     // следующему периоду при подсчёте событий.
     const inRange = change => Date.parse(change.at) >= start && Date.parse(change.at) <= end;
     const zones = history.zone_changes.filter(inRange);
     const statuses = history.status_changes.filter(inRange);
-    let zone = initial(zones, "from_zone_id", "zone_changed", pages, start);
-    let status = initial(statuses, "from", "status_changed", pages, start);
+    let zone = "initial_zone_id" in history ? history.initial_zone_id :
+        initial(zones, "from_zone_id", "zone_changed", pages, start);
+    let status = "initial_status" in history ? history.initial_status :
+        initial(statuses, "from", "status_changed", pages, start);
     let cursor = start;
     function accrue(until) {
         const ms = until - cursor;
@@ -43,6 +45,7 @@ export function keyStatistics(history, pages = [], now = Date.now()) {
             if (zone && status === "in_zone") rooms.set(zone, (rooms.get(zone) ?? 0) + ms);
             else if (lost(status)) lostMs += ms;
             else if (status === "low_confidence") unconfirmedMs += ms;
+            else if (status === "inactive") inactiveMs += ms;
             else unknownMs += ms;
         }
         cursor = until;
@@ -61,7 +64,7 @@ export function keyStatistics(history, pages = [], now = Date.now()) {
         }
     }
     accrue(end);
-    return {rooms, moves, losses, lostMs, unconfirmedMs, unknownMs, totalMs:end-start};
+    return {rooms, moves, losses, lostMs, unconfirmedMs, unknownMs, inactiveMs, totalMs:end-start};
 }
 
 export function duration(ms) {

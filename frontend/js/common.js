@@ -1,10 +1,11 @@
 import {api} from "./api.js";
 export const $ = id => document.getElementById(id);
-export const labels = {
+export const keyLabels = {
     in_zone:"Обнаружен в зоне", low_confidence:"Переход / низкая уверенность",
     temporarily_lost:"Временно не обнаруживается", unconfirmed:"Местоположение не подтверждено",
-    no_data:"Нет данных", online:"В сети", offline:"Не в сети", unknown:"Неизвестно"
+    no_data:"Нет данных", inactive:"Выключен"
 };
+export const labels = {...keyLabels, online:"В сети", offline:"Не в сети", unknown:"Неизвестно"};
 export function el(tag, value, cls) {
     const node = document.createElement(tag);
     if (value != null) node.textContent = value;

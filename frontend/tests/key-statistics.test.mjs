@@ -43,3 +43,24 @@ test("Без начального состояния время остаётся
     assert.equal(s.rooms.size,0); assert.equal(duration(0),"0 с");
     assert.equal(duration(3661000),"1 ч 1 мин 1 с");
 });
+test("Отключение и возобновление не считаются перемещением или потерей", () => {
+    const s = keyStatistics(hour([zone(10,"a",null),zone(45,null,"b")],[
+        status(10,"in_zone","inactive"),status(40,"inactive","no_data"),status(45,"no_data","in_zone")
+    ]));
+    assert.deepEqual([...s.rooms],[["a",10*minute],["b",15*minute]]);
+    assert.equal(s.inactiveMs,30*minute);
+    assert.equal(s.unknownMs,5*minute);
+    assert.equal(s.losses,0); assert.equal(s.lostMs,0); assert.equal(s.moves,0);
+});
+test("Состояние на начало периода берётся из истории, даже если в журнале другая комната", () => {
+    const pages = [[prior("zone_changed","a",1),prior("status_changed","in_zone",2)]];
+    const inactive = keyStatistics({...hour(),initial_status:"inactive",initial_zone_id:null},pages);
+    assert.equal(inactive.inactiveMs,60*minute); assert.equal(inactive.rooms.size,0);
+    const active = keyStatistics({...hour(),initial_status:"in_zone",initial_zone_id:"b"},pages);
+    assert.deepEqual([...active.rooms],[["b",60*minute]]);
+});
+test("Выключение завершает текущий эпизод потери сигнала", () => {
+    const s = keyStatistics(hour([],[status(15,"temporarily_lost","inactive")]));
+    assert.equal(s.lostMs,15*minute); assert.equal(s.losses,0);
+    assert.equal(s.inactiveMs,45*minute);
+});
