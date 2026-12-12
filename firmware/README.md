@@ -37,8 +37,12 @@ firmware/
 {"scanner_id":"scanner_01","beacon_id":"bcn-1-2","rssi_dbm":-61,"packets":3,"observed_at":"2026-10-28T09:10:26Z"}
 ```
 
-Про зоны, базу данных и статусы прошивка не знает ничего: она только
-сообщает «кого видела и насколько громко». Зону вычисляет сервер.
+Версия 1.1.0 при подключении к MQTT и каждые 15 секунд публикует
+[диагностику](../docs/mqtt-contract.md#диагностика) в
+`timkey/scanners/<SCANNER_ID>/telemetry` с QoS 0 без retain.
+Плата передаёт версию, время с загрузки, RSSI Wi-Fi, число принятых
+пакетов iBeacon с UUID проекта и состояние BLE. Имя сети и пароли
+в сообщение не входят. Зону ключа вычисляет сервер.
 
 Поле `battery_percent` не отправляется — обычный iBeacon не передаёт
 уровень заряда. Сервер это допускает, поле необязательное.
@@ -178,8 +182,10 @@ pio run -t upload --upload-port COM5
 ```
 === ТимКлюч: BLE-сканер ===
 scanner_id: scanner_01
+firmware: 1.1.0
 топик наблюдений: timkey/scanners/scanner_01/observations
 топик статуса:    timkey/scanners/scanner_01/status
+топик телеметрии: timkey/scanners/scanner_01/telemetry
 UUID маячков проекта: 00112233-4455-6677-8899-aabbccddeeff
 [ble] сканирование запущено
 [wifi] подключено к "timkey-stand", IP=192.168.1.21, RSSI=-52 dBm
@@ -208,7 +214,7 @@ mosquitto_sub -h 127.0.0.1 -p 1883 -u timkey_server -P "ПАРОЛЬ_СЕРВЕ�
 
 ### 5.3. Проверка на сервере
 
-Откройте `/api/scanners` и проверьте online и last_seen_at. В `/api/keys` проверьте зону и статус in_zone, а в `/api/events` — ошибки invalid_message или unknown_beacon.
+Откройте `/api/scanners?hours=1` и проверьте online, last_seen_at и telemetry. При включённых маячках счётчик ble_packets растёт. Повторите проверку без маячков, убедитесь в росте uptime_sec и обновлении received_at. В `/api/keys` проверьте зону и статус in_zone, а в `/api/events` — ошибки invalid_message или unknown_beacon.
 
 ## 6. Частые проблемы
 
@@ -235,6 +241,6 @@ MAC-адресам, считал расстояние по RSSI прямо на 
 
 ## 8. Стендовая проверка
 
-Контрольная сборка PlatformIO с шаблонными настройками прошла для esp32dev, NimBLE-Arduino 1.4.3 и ArduinoJson 7.4.3. Образ занимает 1 156 721 байт из 3 145 728, статические данные — 56 556 байт RAM.
+Контрольная сборка версии 1.1.0 в PlatformIO с шаблонными настройками прошла для esp32dev, NimBLE-Arduino 1.4.3 и ArduinoJson 7.4.3. Образ занимает 1 158 453 байта из 3 145 728, статические данные — 56 692 байта RAM.
 
 После сборки проверьте на оборудовании видимость всех трёх маячков, восстановление Wi-Fi и доставку Last Will по разделу 5. Проверьте также сканер в пустой комнате: last_seen_at должен обновляться при отсутствии наблюдений.

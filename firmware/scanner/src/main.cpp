@@ -21,6 +21,7 @@
 #include <Arduino.h>
 #include <WiFi.h>
 #include <mqtt_client.h>
+#include <esp_timer.h>
 #include <atomic>
 #include <ArduinoJson.h>
 #include <NimBLEDevice.h>
@@ -38,6 +39,8 @@
 // Длительность одного цикла накопления наблюдений.
 // Контракт: одно сообщение на маячок за цикл в 1 секунду.
 static const uint32_t CYCLE_MS = 1000;
+static const char FIRMWARE_VERSION[] = "1.1.0";
+static const uint32_t TELEMETRY_MS = 15000;
 
 // Сколько разных маячков плата может учитывать за один цикл.
 static const uint8_t MAX_BEACONS = 16;
@@ -69,9 +72,11 @@ static const uint16_t SCAN_WINDOW = 80;
 // Топики строятся один раз в setup() из MQTT_TOPIC_PREFIX и SCANNER_ID.
 static char topicObservations[128];
 static char topicStatus[128];
+static char topicTelemetry[128];
 
 static esp_mqtt_client_handle_t mqtt = nullptr;
 static std::atomic<bool> connected{false};
+static std::atomic<bool> telemetryRequested{false};
 
 // UUID маячков проекта в двоичном виде (16 байт) и признак его корректности.
 static uint8_t beaconUuid[16];
@@ -90,11 +95,13 @@ struct BeaconSlot {
 
 static BeaconSlot slots[MAX_BEACONS];
 static SemaphoreHandle_t slotsMutex = nullptr;
+static uint64_t blePackets = 0;  // Под защитой slotsMutex, с момента запуска ESP32.
 
 static uint32_t lastCycleMs = 0;
 static uint32_t lastWifiAttemptMs = 0;
 static uint32_t lastMqttAttemptMs = 0;
 static uint32_t lastHeartbeatMs = 0;
+static uint32_t lastTelemetryMs = 0;
 static uint32_t lastNtpAttemptMs = 0;
 static uint32_t lastForeignLogMs = 0;
 
@@ -161,6 +168,7 @@ static void registerHit(uint16_t major, uint16_t minor, int rssi) {
     if (slotsMutex == nullptr) return;
     if (xSemaphoreTake(slotsMutex, pdMS_TO_TICKS(20)) != pdTRUE) return;
 
+    ++blePackets;
     int free_slot = -1;
 
     for (uint8_t i = 0; i < MAX_BEACONS; i++) {
@@ -324,6 +332,7 @@ static void onMqtt(void*, esp_event_base_t, int32_t event, void*) {
     if (event == MQTT_EVENT_CONNECTED) {
         connected.store(true);
         esp_mqtt_client_enqueue(mqtt, topicStatus, "online", 6, 1, true, true);
+        telemetryRequested.store(true);
         Serial.println("[mqtt] подключено");
     } else if (event == MQTT_EVENT_DISCONNECTED) {
         connected.store(false);
@@ -366,8 +375,39 @@ static void ensureMqtt() {
 }
 
 // =====================================================================
-// 6. Публикация наблюдений
+// 6. Диагностика и публикация наблюдений
 // =====================================================================
+
+// Диагностика не зависит от того, есть ли поблизости маячки.
+static void publishTelemetry() {
+    if (!connected.load() || WiFi.status() != WL_CONNECTED) return;
+    const uint32_t now = millis();
+    if (!telemetryRequested.exchange(false) && now - lastTelemetryMs < TELEMETRY_MS) return;
+    lastTelemetryMs = now;
+
+    uint64_t packets = 0;
+    if (slotsMutex != nullptr) {
+        if (xSemaphoreTake(slotsMutex, pdMS_TO_TICKS(20)) != pdTRUE) return;
+        packets = blePackets;
+        xSemaphoreGive(slotsMutex);
+    }
+
+    JsonDocument doc;
+    doc["scanner_id"] = SCANNER_ID;
+    doc["source"] = "esp32";
+    doc["firmware_version"] = FIRMWARE_VERSION;
+    // В отличие от millis(), 64-битный таймер не обнуляется через 49 суток.
+    doc["uptime_sec"] = esp_timer_get_time() / 1000000LL;
+    doc["wifi_rssi_dbm"] = WiFi.RSSI();
+    doc["ble_packets"] = packets;
+    doc["ble_scanning"] = slotsMutex && beaconUuidValid && NimBLEDevice::getScan()->isScanning();
+    char payload[320];
+    const size_t length = serializeJson(doc, payload, sizeof(payload));
+    if (doc.overflowed() || length == 0 || length >= sizeof(payload) ||
+        esp_mqtt_client_enqueue(mqtt, topicTelemetry, payload, length, 0, false, true) < 0) {
+        Serial.println("[telemetry] ошибка публикации");
+    }
+}
 
 /*
  * Завершает цикл накопления: забирает снимок таблицы, очищает её
@@ -440,15 +480,19 @@ void setup() {
     Serial.println();
     Serial.println("=== ТимКлюч: BLE-сканер ===");
     Serial.printf("scanner_id: %s\n", SCANNER_ID);
+    Serial.printf("firmware: %s\n", FIRMWARE_VERSION);
 
     // Собираем топики один раз.
     snprintf(topicObservations, sizeof(topicObservations),
              "%s/scanners/%s/observations", MQTT_TOPIC_PREFIX, SCANNER_ID);
     snprintf(topicStatus, sizeof(topicStatus),
              "%s/scanners/%s/status", MQTT_TOPIC_PREFIX, SCANNER_ID);
+    snprintf(topicTelemetry, sizeof(topicTelemetry),
+             "%s/scanners/%s/telemetry", MQTT_TOPIC_PREFIX, SCANNER_ID);
 
     Serial.printf("топик наблюдений: %s\n", topicObservations);
     Serial.printf("топик статуса:    %s\n", topicStatus);
+    Serial.printf("топик телеметрии: %s\n", topicTelemetry);
 
     beaconUuidValid = parseBeaconUuid(BEACON_UUID, beaconUuid);
     if (beaconUuidValid) {
@@ -485,6 +529,7 @@ void loop() {
     ensureWifi();
     ensureTime();
     ensureMqtt();
+    publishTelemetry();
 
     // Если сканирование по какой-то причине остановилось, поднимаем заново.
     if (!NimBLEDevice::getScan()->isScanning()) {
