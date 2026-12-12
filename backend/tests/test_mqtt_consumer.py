@@ -1,6 +1,7 @@
 
 import json
 import os
+from datetime import datetime, timedelta, timezone
 
 import pytest
 from sqlalchemy import create_engine, event
@@ -299,6 +300,23 @@ def test_unknown_beacon_is_not_saved(prepared_db):
     )
 
     assert event_record.object_id == "bcn-unknown"
+
+
+def test_unknown_beacon_rate_limit_is_per_beacon_across_scanners(prepared_db, monkeypatch):
+    start = datetime(2026, 11, 28, 10, tzinfo=timezone.utc)
+    monkeypatch.setattr("app.mqtt_consumer.utc_now", lambda: now)
+    prepared_db.add(Scanner(scanner_id="other", title="Второй", zone_id="z_test",
+                            created_at="2026-11-28T10:00:00Z"))
+    prepared_db.commit()
+    for offset, scanner, beacon in [(0, "scanner_test", "bcn-1-2"), (59, "other", "bcn-1-2"),
+                                    (59, "other", "bcn-1-3"), (60, "other", "bcn-1-2")]:
+        now = start + timedelta(seconds=offset)
+        assert not process_observation(prepared_db, observation_topic(scanner), make_payload(scanner, beacon))
+    events = prepared_db.query(SystemEvent).order_by(SystemEvent.id).all()
+    assert [(e.object_id, e.created_at) for e in events] == [
+        ("bcn-1-2", "2026-11-28T10:00:00Z"), ("bcn-1-3", "2026-11-28T10:00:59Z"),
+        ("bcn-1-2", "2026-11-28T10:01:00Z"),
+    ]
 
 
 def test_inactive_beacon_is_not_saved(prepared_db):

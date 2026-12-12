@@ -12,21 +12,21 @@
 """
 
 import asyncio
-import json
 import logging
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
 
 from sqlalchemy.orm import Session
 
 from app.config import settings
-from app.db import SessionLocal
+from app.db import SessionLocal, begin_transaction
+from app.key_state import add_system_event
 from app.models import (
     Key,
     KeyStatus,
     Observation,
     Scanner,
-    SystemEvent,
 )
+from app.timeutil import parse_iso, to_iso, utc_now
 from app.zone_engine import (
     ObservationSample,
     PreviousZoneState,
@@ -39,63 +39,7 @@ logger = logging.getLogger("timkey.status_worker")
 
 
 # =========================================================
-# 1. Работа со временем
-# =========================================================
-
-def utc_now() -> datetime:
-    """Текущее время UTC."""
-    return datetime.now(timezone.utc)
-
-
-def to_utc(value: datetime | str) -> datetime:
-    """Приводит datetime или ISO-строку к UTC."""
-
-    if isinstance(value, str):
-        value = datetime.fromisoformat(
-            value.replace("Z", "+00:00")
-        )
-
-    if value.tzinfo is None:
-        value = value.replace(tzinfo=timezone.utc)
-
-    return value.astimezone(timezone.utc)
-
-
-def to_iso(value: datetime) -> str:
-    """Преобразует время в единый формат UTC."""
-    return value.astimezone(timezone.utc).strftime(
-        "%Y-%m-%dT%H:%M:%SZ"
-    )
-
-
-# =========================================================
-# 2. Запись системных событий
-# =========================================================
-
-def add_system_event(
-    db: Session,
-    event_type: str,
-    object_id: str,
-    payload: dict,
-    now: datetime,
-) -> None:
-    """Добавляет событие в системный журнал."""
-
-    db.add(
-        SystemEvent(
-            event_type=event_type,
-            object_id=str(object_id),
-            created_at=to_iso(now),
-            payload=json.dumps(
-                payload,
-                ensure_ascii=False,
-            ),
-        )
-    )
-
-
-# =========================================================
-# 3. Настройки алгоритма
+# 1. Настройки алгоритма
 # =========================================================
 
 def get_zone_config() -> ZoneEngineConfig:
@@ -111,7 +55,7 @@ def get_zone_config() -> ZoneEngineConfig:
 
 
 # =========================================================
-# 4. Пересчёт состояния ключей
+# 2. Пересчёт состояния ключей
 # =========================================================
 
 def update_key_statuses(
@@ -125,7 +69,7 @@ def update_key_statuses(
     Поэтому её можно отдельно проверять автоматическими тестами.
     """
 
-    now = to_utc(now)
+    now = parse_iso(now)
     now_iso = to_iso(now)
 
     config = get_zone_config()
@@ -184,15 +128,15 @@ def update_key_statuses(
         )
 
         # ---------------------------------------------
-        # Получаем последнее наблюдение за всё время.
-        # Оно необходимо для проверки таймаутов.
+        # Для таймаутов и оценки зоны учитываем только текущий период активности.
         # ---------------------------------------------
 
+        observations = db.query(Observation).filter(
+            Observation.beacon_id == key.beacon_id,
+            Observation.id > status_row.observation_floor_id,
+        )
         latest_observation = (
-            db.query(Observation)
-            .filter(
-                Observation.beacon_id == key.beacon_id
-            )
+            observations
             .order_by(
                 Observation.observed_at.desc(),
                 Observation.id.desc(),
@@ -210,9 +154,7 @@ def update_key_statuses(
         # ---------------------------------------------
 
         recent_observations = (
-            db.query(Observation)
-            .filter(
-                Observation.beacon_id == key.beacon_id,
+            observations.filter(
                 Observation.observed_at >= window_start_iso,
                 Observation.observed_at <= now_iso,
             )
@@ -305,7 +247,7 @@ def update_key_statuses(
 
 
 # =========================================================
-# 5. Контроль состояния сканеров
+# 3. Контроль состояния сканеров
 # =========================================================
 
 def update_scanner_statuses(
@@ -317,7 +259,7 @@ def update_scanner_statuses(
     если давно не поступали сообщения.
     """
 
-    now = to_utc(now)
+    now = parse_iso(now)
 
     offline_threshold = settings.scanner_offline_sec
     offline_count = 0
@@ -335,7 +277,7 @@ def update_scanner_statuses(
         if scanner.last_seen_at is None:
             continue
 
-        last_seen = to_utc(scanner.last_seen_at)
+        last_seen = parse_iso(scanner.last_seen_at)
 
         seconds_since_seen = (
             now - last_seen
@@ -369,7 +311,7 @@ def update_scanner_statuses(
 
 
 # =========================================================
-# 6. Одна полная итерация пересчёта
+# 4. Одна полная итерация пересчёта
 # =========================================================
 
 def process_status_iteration(
@@ -382,8 +324,9 @@ def process_status_iteration(
     Предназначена также для прямого вызова из pytest.
     """
 
-    now = to_utc(now)
+    now = parse_iso(now)
 
+    begin_transaction(db, write=True)
     key_stats = update_key_statuses(
         db=db,
         now=now,
@@ -403,7 +346,7 @@ def process_status_iteration(
 
 
 # =========================================================
-# 7. Постоянная фоновая задача
+# 5. Постоянная фоновая задача
 # =========================================================
 
 async def status_worker_loop():

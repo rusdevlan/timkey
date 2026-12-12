@@ -7,9 +7,11 @@
 """
 
 from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
 from statistics import median
 from typing import Iterable
+
+from app.timeutil import parse_iso
 
 
 # =========================================================
@@ -74,42 +76,7 @@ class ZoneDecision:
 
 
 # =========================================================
-# 2. Нормализация времени
-# =========================================================
-
-def _to_utc(value: datetime | str) -> datetime:
-    """
-    Приводит дату к UTC.
-
-    Поддерживает:
-    - datetime с часовым поясом;
-    - datetime без часового пояса (считаем его UTC);
-    - ISO 8601, включая окончание Z.
-    """
-
-    if isinstance(value, str):
-        try:
-            value = datetime.fromisoformat(
-                value.replace("Z", "+00:00")
-            )
-        except ValueError as exc:
-            raise ValueError(
-                f"Некорректное время: {value}"
-            ) from exc
-
-    if not isinstance(value, datetime):
-        raise TypeError(
-            "Время должно иметь тип datetime или str"
-        )
-
-    if value.tzinfo is None:
-        value = value.replace(tzinfo=timezone.utc)
-
-    return value.astimezone(timezone.utc)
-
-
-# =========================================================
-# 3. Основная функция алгоритма
+# 2. Основная функция алгоритма
 # =========================================================
 
 def calculate_zone(
@@ -141,7 +108,7 @@ def calculate_zone(
         Параметры алгоритма.
     """
 
-    now = _to_utc(now)
+    now = parse_iso(now)
 
     # Если предыдущего состояния нет, используем начальное.
     if previous_state is None:
@@ -163,7 +130,7 @@ def calculate_zone(
             last_seen_at=None,
         )
 
-    last_seen = _to_utc(last_seen_at)
+    last_seen = parse_iso(last_seen_at)
 
     # Сколько времени прошло с последнего наблюдения.
     seconds_since_seen = (now - last_seen).total_seconds()
@@ -206,7 +173,7 @@ def calculate_zone(
     observations_by_zone: dict[str, list[int]] = {}
 
     for observation in observations:
-        observed_at = _to_utc(observation.observed_at)
+        observed_at = parse_iso(observation.observed_at)
 
         # Не учитываем старые и будущие наблюдения.
         if not (window_start <= observed_at <= now):

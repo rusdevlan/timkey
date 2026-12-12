@@ -6,7 +6,8 @@ from sqlalchemy.orm import Session
 from app.db import get_db
 from app.models import Key, KeyStatus, Zone
 from app.api.schemas import MissingKey, MissingReport, ZoneShort
-from app.api.utils import api_timestamp, as_utc, utc_now
+from app.api.utils import api_timestamp
+from app.timeutil import parse_iso, utc_now
 
 router = APIRouter(prefix="/api/reports", tags=["Отчёты"])
 
@@ -32,10 +33,8 @@ def missing_keys(
         last_seen = key_status.last_seen_at if key_status else None
         if last_seen:
             try:
-                from datetime import datetime
-                parsed_last_seen = datetime.fromisoformat(str(last_seen).replace("Z", "+00:00"))
-                age_minutes = max(0, int((now - as_utc(parsed_last_seen)).total_seconds() // 60))
-            except ValueError:
+                age_minutes = max(0, int((now - parse_iso(last_seen)).total_seconds() // 60))
+            except (TypeError, ValueError, OverflowError):
                 # A malformed legacy timestamp must not crash the report.
                 age_minutes = minutes if status in {"temporarily_lost", "unconfirmed"} else 0
         else:

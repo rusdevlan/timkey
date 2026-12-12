@@ -3,7 +3,8 @@ from __future__ import annotations
 import asyncio
 import logging
 import sys
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, contextmanager
+from logging.handlers import RotatingFileHandler
 from pathlib import Path
 
 # Позволяет запускать приложение как `uvicorn app.main:app` из backend/.
@@ -18,32 +19,52 @@ from sqlalchemy import text
 from app.api import events, keys, reports, scanners, zones
 from app.api.schemas import HealthResponse
 from app.config import settings
-from app.db import SessionLocal
+from app.db import SessionLocal, engine
 from app.mqtt_consumer import mqtt_manager
+from app.schema import require_current_schema
 from app.status_worker import status_worker_loop
 
-logging.basicConfig(
-    level=logging.INFO,
-    format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",
-)
+LOG_FORMAT = "%(asctime)s - %(name)s - %(levelname)s - %(message)s"
+logging.basicConfig(level=logging.INFO, format=LOG_FORMAT)
 logger = logging.getLogger("timkey.main")
+
+
+@contextmanager
+def file_logging(directory: Path):
+    directory.mkdir(parents=True, exist_ok=True)
+    handler = RotatingFileHandler(directory / "timkey.log", maxBytes=5 * 1024 * 1024,
+                                  backupCount=3, encoding="utf-8")
+    handler.setFormatter(logging.Formatter(LOG_FORMAT))
+    app_logger = logging.getLogger("timkey")
+    level = app_logger.level
+    app_logger.setLevel(logging.INFO)
+    app_logger.addHandler(handler)
+    try:
+        yield
+    finally:
+        app_logger.removeHandler(handler)
+        app_logger.setLevel(level)
+        handler.close()
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    logger.info("Запуск сервера ТимКлюч...")
-    mqtt_manager.start()
-    worker_task = asyncio.create_task(status_worker_loop(), name="timkey-status-worker")
-    try:
-        yield
-    finally:
-        logger.info("Остановка сервера ТимКлюч...")
-        worker_task.cancel()
+    require_current_schema(engine)
+    with file_logging(PROJECT_ROOT / settings.log_dir):
+        logger.info("Запуск сервера ТимКлюч...")
+        mqtt_manager.start()
+        worker_task = asyncio.create_task(status_worker_loop(), name="timkey-status-worker")
         try:
-            await worker_task
-        except asyncio.CancelledError:
-            pass
-        mqtt_manager.stop()
+            yield
+        finally:
+            logger.info("Остановка сервера ТимКлюч...")
+            worker_task.cancel()
+            try:
+                await worker_task
+            except asyncio.CancelledError:
+                pass
+            finally:
+                mqtt_manager.stop()
 
 
 app = FastAPI(

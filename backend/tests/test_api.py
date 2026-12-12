@@ -11,14 +11,15 @@ os.environ.setdefault("DB_PATH", ":memory:")
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, event
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
-from app.db import Base, get_db
+from app.db import Base, get_db, set_sqlite_pragma
 from app.models import Key, KeyStatus, Observation, Scanner, SystemEvent, Zone
 from app.api import events, keys, reports, scanners, zones
 from app.api.utils import db_timestamp
+from app.status_worker import process_status_iteration
 
 
 @pytest.fixture()
@@ -29,6 +30,7 @@ def client():
         poolclass=StaticPool,
     )
     TestingSession = sessionmaker(autocommit=False, autoflush=False, bind=engine)
+    event.listen(engine, "connect", set_sqlite_pragma)
     Base.metadata.create_all(bind=engine)
 
     def override_get_db():
@@ -117,6 +119,7 @@ def test_list_filters_and_get_key(client):
 
 def test_update_key_and_duplicate_beacon(client):
     api, session_factory = client
+    seed_zone(session_factory)
     first_id = seed_key(session_factory)
     second_id = seed_key(session_factory, beacon_id="bcn-1-2", title="Ключ 2")
 
@@ -193,6 +196,7 @@ def test_missing_report_includes_stale_and_no_data_but_not_recent_in_zone(client
 def test_history_includes_observations_and_changes(client):
     api, session_factory = client
     seed_zone(session_factory)
+    api.post("/api/scanners", json={"scanner_id": "scanner_01", "title": "Сканер", "zone_id": "z_lab"})
     key_id = seed_key(session_factory)
     db = session_factory()
     key = db.get(Key, key_id)
@@ -234,6 +238,7 @@ def test_history_includes_observations_and_changes(client):
 def test_history_validates_range_and_caps_observations(client):
     api, session_factory = client
     seed_zone(session_factory)
+    api.post("/api/scanners", json={"scanner_id": "scanner_01", "title": "Сканер", "zone_id": "z_lab"})
     key_id = seed_key(session_factory)
     now = datetime.now(timezone.utc)
     stamp = now.isoformat()
@@ -262,6 +267,99 @@ def test_history_validates_range_and_caps_observations(client):
     assert response.status_code == 200
     assert len(response.json()["observations"]) == 5000
     assert response.json()["observations_truncated"] is True
+    points = response.json()["observations"]
+    assert points[0]["observed_at"] == (now - timedelta(seconds=5001)).isoformat().replace("+00:00", "Z")
+    assert points[-1]["observed_at"] == (now - timedelta(seconds=1)).isoformat().replace("+00:00", "Z")
+
+
+@pytest.fixture()
+def tracked_key(client):
+    api, sessions = client
+    seed_zone(sessions)
+    key_id = seed_key(sessions)
+    stamp = "2026-10-28T10:00:00Z"
+    with sessions.begin() as db:
+        db.add(Scanner(scanner_id="scanner_01", title="Сканер", zone_id="z_lab", created_at=stamp))
+        db.flush()
+        for _ in range(3):
+            db.add(Observation(beacon_id="bcn-1-1", scanner_id="scanner_01", zone_id="z_lab",
+                               observed_at=stamp, received_at=stamp, rssi_dbm=-60))
+        db.add(SystemEvent(event_type="zone_changed", object_id="bcn-1-1", created_at=stamp,
+                           payload='{"from":null,"to":"z_lab"}'))
+        db.add(SystemEvent(event_type="status_changed", object_id=str(key_id), created_at=stamp,
+                           payload='{"from":"no_data","to":"in_zone"}'))
+    return api, sessions, key_id
+
+
+@pytest.mark.parametrize("start,end,expected", [
+    ("09:59:59Z", "10:00:00Z", 1),
+    ("13:00:00+03:00", "13:00:01+03:00", 1),
+    ("10:00:00.500Z", "10:00:01Z", 0),
+    ("09:59:59Z", "09:59:59.999Z", 0),
+])
+def test_history_boundaries(tracked_key, start, end, expected):
+    api, _, key_id = tracked_key
+    params = {"from": "2026-10-28T" + start, "to": "2026-10-28T" + end}
+    body = api.get(f"/api/keys/{key_id}/history", params=params).json()
+    assert len(body["observations"]) == expected * 3
+    assert len(body["zone_changes"]) == len(body["status_changes"]) == expected
+
+
+def test_change_beacon_preserves_history(tracked_key):
+    api, sessions, key_id = tracked_key
+    with sessions.begin() as db:
+        db.add(SystemEvent(event_type="unknown_beacon", object_id="bcn-1-1",
+                           created_at="2026-10-28T09:00:00Z"))
+    url = f"/api/keys/{key_id}"
+    assert api.put(url, json={"beacon_id": "bcn-8-2"}).status_code == 200
+    history = api.get(url + "/history?from=2026-10-28T09:00:00Z&to=2026-10-28T11:00:00Z").json()
+    assert len(history["observations"]) == 3
+    assert history["zone_changes"][0]["to_zone_id"] == "z_lab"
+    with sessions() as db:
+        assert db.query(Observation).filter_by(beacon_id="bcn-8-2").count() == 3
+        assert db.query(SystemEvent).filter_by(event_type="unknown_beacon").one().object_id == "bcn-1-1"
+
+
+def test_disable_and_resume_within_one_second(tracked_key, monkeypatch):
+    api, sessions, key_id = tracked_key
+    url = f"/api/keys/{key_id}"
+    now = datetime(2026, 10, 28, 10, tzinfo=timezone.utc)
+    monkeypatch.setattr(keys, "utc_now", lambda: now)
+    for _ in range(2):
+        key = api.put(url, json={"active": False}).json()
+        assert key["status"] == "inactive"
+        assert key["zone"] is key["last_seen_at"] is key["confidence"] is None
+    assert len(api.get("/api/keys?status=inactive").json()) == 1
+    assert not api.get("/api/reports/missing").json()["keys"]
+    assert api.put(url, json={"active": True}).json()["status"] == "no_data"
+    with sessions() as db:
+        process_status_iteration(db, now)
+        assert db.get(KeyStatus, key_id).status == "no_data"
+        for _ in range(3):
+            db.add(Observation(beacon_id="bcn-1-1", scanner_id="scanner_01", zone_id="z_lab",
+                               observed_at=db_timestamp(now), received_at=db_timestamp(now), rssi_dbm=-60))
+        db.commit()
+        process_status_iteration(db, now)
+        assert db.get(KeyStatus, key_id).status == "in_zone"
+    history = api.get(url + "/history?from=2026-10-28T10:00:00Z&to=2026-10-28T10:00:01Z").json()
+    assert [s["to"] for s in history["status_changes"]] == ["in_zone", "inactive", "no_data", "in_zone"]
+    assert len(history["observations"]) == 6
+
+
+def test_history_initial_state_before_period_not_limited_to_500_events(tracked_key, monkeypatch):
+    api, sessions, key_id = tracked_key
+    url = f"/api/keys/{key_id}"
+    monkeypatch.setattr(keys, "utc_now", lambda: datetime(2026, 10, 28, 11, tzinfo=timezone.utc))
+    api.put(url, json={"active": False})
+    with sessions.begin() as db:
+        db.add_all(SystemEvent(event_type="unknown_beacon", object_id="bcn-1-1",
+                               created_at="2026-10-28T11:01:00Z") for _ in range(501))
+    before = api.get(url + "/history?from=2026-10-28T10:00:00.500Z&to=2026-10-28T10:30:00Z").json()
+    assert before["initial_status"] == "in_zone" and before["initial_zone_id"] == "z_lab"
+    assert datetime.fromisoformat(before["from"].replace("Z", "+00:00")).microsecond == 500000
+    after = api.get(url + "/history?from=2026-10-28T11:05:00Z&to=2026-10-28T11:30:00Z").json()
+    assert after["initial_status"] == "inactive" and after["initial_zone_id"] is None
+    assert after["status_changes"] == after["zone_changes"] == []
 
 
 def test_events_filter_and_newest_first(client):

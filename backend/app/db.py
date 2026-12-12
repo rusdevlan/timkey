@@ -2,7 +2,7 @@ from pathlib import Path
 
 from sqlalchemy import create_engine, event
 from sqlalchemy.engine import URL
-from sqlalchemy.orm import sessionmaker, declarative_base
+from sqlalchemy.orm import Session, sessionmaker, declarative_base
 
 from .config import settings
 
@@ -53,6 +53,13 @@ SessionLocal = sessionmaker(
 )
 
 Base = declarative_base()
+
+
+def begin_transaction(db: Session, *, write: bool = False) -> None:
+    """В legacy-режиме sqlite3 сам не начинает транзакцию до первого DML."""
+    conn = db.connection()
+    if not conn.connection.driver_connection.in_transaction:
+        conn.exec_driver_sql("BEGIN IMMEDIATE" if write else "BEGIN")
 
 
 def get_db():

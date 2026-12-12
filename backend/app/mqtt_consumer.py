@@ -1,16 +1,18 @@
 
 import json
 import logging
-from datetime import datetime, timezone
+from datetime import datetime, timedelta
 
 import paho.mqtt.client as mqtt
 from pydantic import ValidationError
+from sqlalchemy import exists, insert, literal, select
 from sqlalchemy.orm import Session
 
 from app.config import settings
-from app.db import SessionLocal
+from app.db import SessionLocal, begin_transaction
 from app.models import Scanner, Key, Observation, SystemEvent
 from app.schemas import ObservationMessage
+from app.timeutil import parse_iso, to_iso, utc_now
 
 
 logger = logging.getLogger("timkey.mqtt")
@@ -19,18 +21,6 @@ logger = logging.getLogger("timkey.mqtt")
 # =========================================================
 # 1. Работа со временем
 # =========================================================
-
-def utc_now() -> datetime:
-    """Текущее время в UTC."""
-    return datetime.now(timezone.utc)
-
-
-def to_iso(value: datetime) -> str:
-    """Преобразует дату в формат UTC ISO 8601."""
-    return value.astimezone(timezone.utc).strftime(
-        "%Y-%m-%dT%H:%M:%SZ"
-    )
-
 
 def parse_observed_at(
     value: str | None,
@@ -47,14 +37,7 @@ def parse_observed_at(
         return to_iso(received_at)
 
     try:
-        parsed = datetime.fromisoformat(
-            value.replace("Z", "+00:00")
-        )
-
-        if parsed.tzinfo is None:
-            parsed = parsed.replace(tzinfo=timezone.utc)
-
-        parsed = parsed.astimezone(timezone.utc)
+        parsed = parse_iso(value)
 
         difference = abs(
             (parsed - received_at).total_seconds()
@@ -65,7 +48,7 @@ def parse_observed_at(
 
         return to_iso(parsed)
 
-    except (ValueError, TypeError):
+    except (ValueError, TypeError, OverflowError):
         return to_iso(received_at)
 
 
@@ -209,6 +192,7 @@ def process_observation(
     # Шаг 4. Проверка регистрации сканера
     # -----------------------------------------------------
 
+    begin_transaction(db, write=True)
     scanner = db.get(
         Scanner,
         observation.scanner_id,
@@ -247,21 +231,23 @@ def process_observation(
 
     if beacon is None or not beacon.active:
 
-        add_system_event(
-            db,
-            event_type="unknown_beacon",
-            object_id=observation.beacon_id,
-            payload={
-                "scanner_id": observation.scanner_id,
-            },
+        # Проверяем журнал и пишем одним оператором, в том числе после перезапуска.
+        recent = exists().where(
+            SystemEvent.object_id == observation.beacon_id,
+            SystemEvent.event_type == "unknown_beacon",
+            SystemEvent.created_at > to_iso(received_at - timedelta(seconds=60)),
         )
-
+        result = db.execute(insert(SystemEvent).from_select(
+            ["event_type", "object_id", "created_at", "payload"],
+            select(
+                literal("unknown_beacon"), literal(observation.beacon_id),
+                literal(to_iso(received_at)),
+                literal(json.dumps({"scanner_id": observation.scanner_id}, ensure_ascii=False)),
+            ).where(~recent),
+        ))
         db.commit()
-
-        logger.warning(
-            "Неизвестный или неактивный маячок: %s",
-            observation.beacon_id,
-        )
+        if result.rowcount:
+            logger.warning("Неизвестный или неактивный маячок: %s", observation.beacon_id)
 
         return False
 
@@ -384,6 +370,7 @@ def process_scanner_status(
         return False
 
     # Проверяем регистрацию сканера.
+    begin_transaction(db, write=True)
     scanner = db.get(
         Scanner,
         scanner_id,

@@ -1,13 +1,15 @@
 from __future__ import annotations
 
 from datetime import timedelta
+from operator import ge, gt
 from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from app.db import get_db
+from app.db import begin_transaction, get_db
+from app.key_state import reset_tracking
 from app.models import Key, KeyStatus, Observation, SystemEvent, Zone
 from app.api.schemas import (
     KeyCreate, KeyHistory, KeyRead, KeyUpdate, ObservationRead,
@@ -60,7 +62,7 @@ def _key_read(db: Session, key: Key, status: KeyStatus | None, zone: Zone | None
 
 @router.get("", response_model=list[KeyRead], summary="Список ключей и их текущие статусы")
 def list_keys(
-    status: Literal["in_zone", "low_confidence", "temporarily_lost", "unconfirmed", "no_data"] | None = Query(default=None, description="Фильтр по статусу"),
+    status: Literal["in_zone", "low_confidence", "temporarily_lost", "unconfirmed", "no_data", "inactive"] | None = Query(default=None, description="Фильтр по статусу"),
     zone_id: str | None = Query(default=None, description="Фильтр по текущей зоне"),
     db: Session = Depends(get_db),
 ):
@@ -101,7 +103,7 @@ def create_key(data: KeyCreate, db: Session = Depends(get_db)):
             current_zone_id=None,
             status="no_data",
             last_seen_at=None,
-            confidence=0.0,
+            confidence=None,
             updated_at=db_timestamp(),
         ))
         db.commit()
@@ -115,6 +117,7 @@ def create_key(data: KeyCreate, db: Session = Depends(get_db)):
 
 @router.put("/{key_id}", response_model=KeyRead, summary="Изменить карточку ключа")
 def update_key(key_id: int, data: KeyUpdate, db: Session = Depends(get_db)):
+    begin_transaction(db, write=True)
     key = db.get(Key, key_id)
     if key is None:
         raise HTTPException(status_code=404, detail="Ключ не найден")
@@ -128,9 +131,15 @@ def update_key(key_id: int, data: KeyUpdate, db: Session = Depends(get_db)):
         ).first()
         if duplicate:
             raise HTTPException(status_code=409, detail="Ключ с таким beacon_id уже зарегистрирован")
-        key.beacon_id = changes["beacon_id"]
-    if "active" in changes:
-        key.active = 1 if changes["active"] else 0
+        if key.beacon_id != changes["beacon_id"]:
+            # В старых журналах переходы могли быть привязаны к маячку.
+            db.query(SystemEvent).filter(
+                SystemEvent.object_id == key.beacon_id,
+                SystemEvent.event_type.in_(["zone_changed", "status_changed"]),
+            ).update({SystemEvent.object_id: str(key_id)}, synchronize_session=False)
+            key.beacon_id = changes["beacon_id"]
+    if "active" in changes and bool(key.active) != changes["active"]:
+        reset_tracking(db, key, changes["active"], utc_now())
     if "note" in changes:
         key.note = changes["note"]
 
@@ -152,6 +161,7 @@ def get_key_history(
     to: str | None = Query(default=None, description="Конец периода, ISO 8601 UTC"),
     db: Session = Depends(get_db),
 ):
+    begin_transaction(db)
     key = db.get(Key, key_id)
     if key is None:
         raise HTTPException(status_code=404, detail="Ключ не найден")
@@ -162,27 +172,28 @@ def get_key_history(
     if start_dt is None or end_dt is None or start_dt >= end_dt:
         raise HTTPException(status_code=422, detail="Параметр 'from' должен быть раньше 'to'")
 
+    # Наблюдения и события хранятся с точностью до секунды.
+    # При дробном начале пропускаем точку в начале этой секунды.
+    after_start = gt if start_dt.microsecond else ge
     start_db = db_timestamp(start_dt)
     end_db = db_timestamp(end_dt)
-    observations_all = (
-        db.query(Observation)
-        .filter(
-            Observation.beacon_id == key.beacon_id,
-            Observation.observed_at >= start_db,
-            Observation.observed_at <= end_db,
-        )
-        .order_by(Observation.observed_at.asc(), Observation.id.asc())
-        .all()
+    history = db.query(
+        Observation.observed_at, Observation.scanner_id, Observation.zone_id,
+        Observation.rssi_dbm, Observation.packets,
+    ).filter(
+        Observation.beacon_id == key.beacon_id,
+        after_start(Observation.observed_at, start_db),
+        Observation.observed_at <= end_db,
     )
-
-    truncated = len(observations_all) > MAX_HISTORY_OBSERVATIONS
+    count = history.count()
+    ordered = history.order_by(Observation.observed_at.asc(), Observation.id.asc())
+    truncated = count > MAX_HISTORY_OBSERVATIONS
     if truncated:
-        count = len(observations_all)
-        indexes = [round(i * (count - 1) / (MAX_HISTORY_OBSERVATIONS - 1))
-                   for i in range(MAX_HISTORY_OBSERVATIONS)]
-        observations = [observations_all[index] for index in indexes]
+        indexes = {round(i * (count - 1) / (MAX_HISTORY_OBSERVATIONS - 1))
+                   for i in range(MAX_HISTORY_OBSERVATIONS)}
+        observations = (item for i, item in enumerate(ordered.yield_per(500)) if i in indexes)
     else:
-        observations = observations_all
+        observations = ordered
 
     observation_items = [ObservationRead(
         observed_at=api_timestamp(item.observed_at),
@@ -192,12 +203,15 @@ def get_key_history(
         packets=item.packets,
     ) for item in observations]
 
+    key_events = db.query(SystemEvent).filter(
+        SystemEvent.object_id.in_([str(key_id), key.beacon_id]),
+    )
+    in_period = after_start(SystemEvent.created_at, start_db)
     events = (
-        db.query(SystemEvent)
+        key_events
         .filter(
             SystemEvent.event_type.in_(["zone_changed", "status_changed"]),
-            SystemEvent.object_id.in_([str(key_id), key.beacon_id]),
-            SystemEvent.created_at >= start_db,
+            in_period,
             SystemEvent.created_at <= end_db,
         )
         .order_by(SystemEvent.created_at.asc(), SystemEvent.id.asc())
@@ -222,9 +236,18 @@ def get_key_history(
                 },
             ))
 
+    def previous_value(event_type: str, *fields: str):
+        event = (key_events.filter(SystemEvent.event_type == event_type, ~in_period)
+                 .order_by(SystemEvent.created_at.desc(), SystemEvent.id.desc()).first())
+        return first_present(parse_event_payload(event.payload), *fields) if event else None
+
     return KeyHistory(
         key_id=key_id,
         **{"from": api_timestamp(start_dt), "to": api_timestamp(end_dt)},
+        initial_zone_id=zone_changes[0].from_zone_id if zone_changes else previous_value(
+            "zone_changed", "to_zone_id", "new_zone_id", "to", "new"),
+        initial_status=status_changes[0].from_ if status_changes else previous_value(
+            "status_changed", "to", "new_status", "current", "new_value"),
         zone_changes=zone_changes,
         status_changes=status_changes,
         observations=observation_items,

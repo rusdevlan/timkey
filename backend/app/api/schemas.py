@@ -199,6 +199,8 @@ class KeyHistory(APIModel):
     key_id: int
     from_: str = Field(alias="from")
     to: str
+    initial_zone_id: str | None = None
+    initial_status: str | None = None
     zone_changes: list[ZoneChange]
     status_changes: list[StatusChange]
     observations: list[ObservationRead]

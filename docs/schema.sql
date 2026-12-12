@@ -58,10 +58,12 @@ CREATE TABLE key_status (
     current_zone_id TEXT REFERENCES zones(zone_id),
     status          TEXT NOT NULL DEFAULT 'no_data'
                     CHECK (status IN ('in_zone','low_confidence','temporarily_lost',
-                                      'unconfirmed','no_data')),
+                                      'unconfirmed','no_data','inactive')),
     last_seen_at    TEXT,
     confidence      REAL CHECK (confidence BETWEEN 0 AND 1),
-    updated_at      TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now'))
+    updated_at      TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')),
+    -- учитывать только наблюдения с id больше этого значения после включения
+    observation_floor_id INTEGER NOT NULL DEFAULT 0
 );
 
 -- Технические события: смена зоны/статуса, потеря связи, ошибки сообщений
@@ -75,3 +77,5 @@ CREATE TABLE system_events (
     payload     TEXT                               -- подробности в JSON
 );
 CREATE INDEX ix_events_object_time ON system_events (object_id, created_at);
+
+PRAGMA user_version = 1;
