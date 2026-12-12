@@ -1,4 +1,4 @@
-import {api} from "./api.js";
+import {api,observationsUrl} from "./api.js";
 import {$,el,table,seen,badge,labels,monitor,confidence} from "./common.js";
 import {keyStatistics,duration} from "./key-statistics.js";
 const id = new URLSearchParams(location.search).get("id");
@@ -66,6 +66,8 @@ else {
             [[key.beacon_id,key.zone?.title,badge(key.status),seen(key.last_seen_at),confidence(key.confidence),key.note]]);
         const names = new Map(zones.map(z => [z.zone_id,z.title]));
         showStatistics(stats,names);
+        $("raw-csv").href = observationsUrl({from:history.from,to:history.to,key_id:key.key_id});
+        $("raw-csv").hidden = false;
         const changes = [...history.zone_changes.map(x => [x.at,"Комната",names.get(x.from_zone_id),names.get(x.to_zone_id)]),
             ...history.status_changes.map(x => [x.at,"Статус",labels[x.from],labels[x.to]])].sort((a,b) => b[0].localeCompare(a[0]));
         table("changes",["Время","Изменение","Было","Стало"],changes.map(([at,...rest]) => [seen(at),...rest]),"Изменений за период нет");

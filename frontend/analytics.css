@@ -1,0 +1,43 @@
+#results,.overview {display:grid;min-width:0;gap:12px}
+#results {grid-template-columns:minmax(0,1fr)}
+.overview {grid-template-columns:minmax(0,1.3fr) minmax(0,1fr)}
+.toolbar {margin-bottom:0}
+.toolbar label {min-width:0}
+#key {max-width:245px}
+.actions,.switch {display:flex;flex-wrap:wrap;gap:5px}
+.actions {margin-left:auto}
+.switch {margin-bottom:8px}
+.switch [aria-pressed=true] {box-shadow:inset 1px 1px #111,inset -1px -1px white;background:#eee;font-weight:bold}
+#build {font-weight:bold;outline:1px solid #222}
+#build:disabled {cursor:wait}
+#notice:not(:empty) {margin-top:10px}
+#interval {font-size:14px;margin:12px 0 8px}
+.stat-counts {margin:0}
+.stat-counts dd,td {font-variant-numeric:tabular-nums}
+.hint,details {font-size:13px;line-height:1.45;margin:9px 0 0;color:#333}
+summary {cursor:pointer;color:var(--accent)}
+#chart {padding:3px;min-height:220px}
+#ranking .table-wrap {max-height:284px}
+#ranking progress {display:block;height:10px;accent-color:var(--accent);width:100%;margin-top:3px}
+@media(max-width:980px) {
+    .overview {grid-template-columns:minmax(0,1fr)}
+    .actions {margin-left:0}
+}
+@media print {
+    @page {size:A4 landscape;margin:10mm}
+    body,html,.main,#results,.overview,.window {height:auto;display:block;background:white;padding:0}
+    .header,.toolbar,#notice,.switch,details {display:none!important}
+    .window,.retro-inset {box-shadow:none;background:white}
+    .window-title,.heading,.stat-counts dd {background:white;color:black}
+    .window-title {border-bottom:1px solid #444;padding-left:0}
+    .heading h1::before {content:"ТимКлюч · "}
+    .table-wrap,#ranking .table-wrap {overflow:visible;max-height:none;border:0}
+    .stat-counts div {border:1px solid #888}
+    .stat-counts,thead,tr,#chart,.overview section {break-inside:avoid}
+    .window-title {break-after:avoid}
+    th {position:static}
+    th,td {font-size:10pt;padding:4px;overflow-wrap:anywhere}
+    #chart {max-width:100%;overflow:hidden}
+    #ranking progress {display:none}
+    .pane {padding:6px 0}
+}

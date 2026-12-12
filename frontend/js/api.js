@@ -1,3 +1,7 @@
+export function observationsUrl(params) {
+    return "/api/reports/observations.csv?" + new URLSearchParams(params);
+}
+
 export async function api(path, method = "GET", data) {
     const response = await fetch("/api/" + path, {
         method, cache: "no-store", signal: AbortSignal.timeout(10000),

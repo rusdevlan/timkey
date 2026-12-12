@@ -1,0 +1,107 @@
+<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Аналитика — ТимКлюч</title>
+    <link rel="icon" href="Images/Icon3.png">
+    <link rel="stylesheet" href="retro.css">
+    <link rel="stylesheet" href="panel.css">
+    <link rel="stylesheet" href="analytics.css">
+    <script defer src="vendor/plotly.min.js"></script>
+    <script type="module" src="js/analytics.js"></script>
+  </head>
+  <body>
+    <header class="header retro-frame">
+      <img src="Images/Icon3.png" alt="" class="header-logo">
+      <span class="header-title">Key Finder</span>
+      <nav aria-label="Разделы">
+        <a class="retro-btn" href="index.html">Ключи</a>
+        <a class="retro-btn" href="scanners.html">Сканеры</a>
+        <a class="retro-btn" href="analytics.html" aria-current="page">Аналитика</a>
+        <a class="retro-btn" href="report.html">Отчёт</a>
+        <a class="retro-btn" href="admin.html">Справочники</a>
+      </nav>
+      <span id="health">Проверка связи…</span>
+    </header>
+    <main class="main">
+      <div class="heading">
+        <h1>Аналитика</h1>
+        <span id="updated"></span>
+      </div>
+      <section class="window retro-frame">
+        <h2 class="window-title">Параметры отчёта</h2>
+        <div class="pane">
+          <form id="filters" class="toolbar">
+            <label>Период
+              <select id="period">
+                <option value="1">Последний час</option>
+                <option value="24" selected>Сутки</option>
+                <option value="168">7 дней</option>
+                <option value="720">30 дней</option>
+                <option value="custom">Свои даты</option>
+              </select>
+            </label>
+            <label hidden>С <input name="from" type="datetime-local"></label>
+            <label hidden>До <input name="to" type="datetime-local"></label>
+            <label>Ключ <select id="key"><option value="">Все ключи</option></select></label>
+            <button type="submit" class="retro-btn" id="build">Сформировать</button>
+            <div class="actions" id="actions" hidden>
+              <a class="retro-btn" id="raw-csv" download>Наблюдения CSV</a>
+              <button type="button" class="retro-btn" id="summary-csv">Сводка CSV</button>
+              <button type="button" class="retro-btn" id="print">Печать / PDF</button>
+            </div>
+          </form>
+          <div id="notice" role="status">Загрузка…</div>
+          <div id="summary" hidden>
+            <p id="interval"></p>
+            <dl class="stat-counts">
+              <div class="retro-inset"><dt>Наблюдения</dt><dd id="observations"></dd></div>
+              <div class="retro-inset"><dt>Перемещения</dt><dd id="moves"></dd></div>
+              <div class="retro-inset"><dt>Потери сигнала</dt><dd id="losses"></dd></div>
+              <div class="retro-inset"><dt>Без сигнала</dt><dd id="lost-time"></dd></div>
+              <div class="retro-inset"><dt>Время с сигналом</dt><dd id="availability"></dd></div>
+            </dl>
+          </div>
+        </div>
+      </section>
+      <div id="results" hidden>
+        <div class="overview">
+          <section class="window retro-frame">
+            <h2 class="window-title">Активность</h2>
+            <div class="pane">
+              <div class="switch" role="group" aria-label="Группировка событий">
+                <button class="retro-btn" id="hours" aria-pressed="true">По часам</button>
+                <button class="retro-btn" id="days" aria-pressed="false">По дням</button>
+              </div>
+              <div id="chart" class="retro-inset" role="img" aria-label="Перемещения и потери сигнала"></div>
+              <p class="hint" id="chart-note"></p>
+              <details><summary>Числа на графике</summary><div id="counts"></div></details>
+            </div>
+          </section>
+          <section class="window retro-frame">
+            <h2 class="window-title">Посещаемость комнат</h2>
+            <div class="pane">
+              <div id="ranking"></div>
+              <p class="hint">Первое обнаружение в комнате считается входом. Время в комнате суммируется по ключам с подтверждённой зоной.</p>
+            </div>
+          </section>
+        </div>
+        <section class="window retro-frame">
+          <h2 class="window-title">Сводка по ключам</h2>
+          <div class="pane">
+            <div id="keys"></div>
+            <p class="hint">Доля времени с сигналом включает низкую уверенность. Время без данных и выключенные ключи исключены из расчёта доли. Прочерк означает, что оценить сигнал пока нельзя.</p>
+          </div>
+        </section>
+        <section class="window retro-frame">
+          <h2 class="window-title">Стабильность сигнала по сканерам</h2>
+          <div class="pane">
+            <div id="signals"></div>
+            <p class="hint">RSSI измеряется в дБм. Разброс — стандартное отклонение RSSI для одной пары ключа и платы. Чем меньше значение, тем стабильнее уровень сигнала. Для расчёта нужны хотя бы два наблюдения.</p>
+          </div>
+        </section>
+      </div>
+    </main>
+  </body>
+</html>

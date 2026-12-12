@@ -17,6 +17,7 @@
       <nav aria-label="Разделы">
         <a class="retro-btn" href="index.html" aria-current="page">Ключи</a>
         <a class="retro-btn" href="scanners.html">Сканеры</a>
+        <a class="retro-btn" href="analytics.html">Аналитика</a>
         <a class="retro-btn" href="report.html">Отчёт</a>
         <a class="retro-btn" href="admin.html">Справочники</a>
       </nav>
@@ -56,6 +57,8 @@
               <input name="to" type="datetime-local">
             </label>
             <button class="retro-btn">Показать</button>
+            <a class="retro-btn" id="raw-csv" hidden download
+               title="Все наблюдения за показанный период до правой границы, без прореживания">Наблюдения CSV</a>
           </form>
           <div id="period-stats" hidden>
             <dl class="stat-counts">

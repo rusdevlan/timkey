@@ -1,8 +1,9 @@
 body {font-size:15px}
-.header {height:auto;min-height:50px;flex-wrap:wrap;padding:7px 12px}
+.header {height:auto;min-height:50px;flex-shrink:0;flex-wrap:wrap;padding:7px 12px}
 .header-title {font-size:18px;color:var(--accent)}
 nav {display:flex;flex-wrap:wrap;gap:4px}
 nav a,.retro-btn {text-decoration:none;padding:7px 12px;font-size:14px}
+a.retro-btn {color:inherit}
 nav [aria-current] {background:#fff;font-weight:bold;outline:1px dotted var(--accent);outline-offset:-5px}
 #health {margin-left:auto;font-size:13px}
 #health::before,.badge::before {content:"";display:inline-block;width:9px;height:9px;margin-right:6px;border:1px solid #444;background:var(--lamp,#bbb)}

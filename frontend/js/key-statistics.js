@@ -27,8 +27,9 @@ const lost = status => status === "temporarily_lost" || status === "unconfirmed"
 export function keyStatistics(history, pages = [], now = Date.now()) {
     const start = Date.parse(history.from);
     const end = Math.max(start, Math.min(now, Date.parse(history.to)));
-    const rooms = new Map();
-    let moves = 0, losses = 0, lostMs = 0, unconfirmedMs = 0, unknownMs = 0, inactiveMs = 0;
+    const rooms = new Map(), visits = new Map();
+    const movesAt = [], lossesAt = [];
+    let lostMs = 0, unconfirmedMs = 0, unknownMs = 0, inactiveMs = 0;
     // Конечный переход помогает восстановить состояние слева, но принадлежит
     // следующему периоду при подсчёте событий.
     const inRange = change => Date.parse(change.at) >= start && Date.parse(change.at) <= end;
@@ -56,15 +57,19 @@ export function keyStatistics(history, pages = [], now = Date.now()) {
         if (at >= end) break;
         accrue(at);
         if ("to_zone_id" in change) {
-            if (change.from_zone_id && change.to_zone_id && change.from_zone_id !== change.to_zone_id) moves++;
+            if (change.to_zone_id && change.from_zone_id !== change.to_zone_id) {
+                visits.set(change.to_zone_id, (visits.get(change.to_zone_id) ?? 0) + 1);
+                if (change.from_zone_id) movesAt.push(at);
+            }
             zone = change.to_zone_id;
         } else {
-            if (change.from && !lost(change.from) && lost(change.to)) losses++;
+            if (change.from && !lost(change.from) && lost(change.to)) lossesAt.push(at);
             status = change.to;
         }
     }
     accrue(end);
-    return {rooms, moves, losses, lostMs, unconfirmedMs, unknownMs, inactiveMs, totalMs:end-start};
+    return {rooms, visits, moves:movesAt.length, losses:lossesAt.length, movesAt, lossesAt,
+        lostMs, unconfirmedMs, unknownMs, inactiveMs, totalMs:end-start};
 }
 
 export function duration(ms) {
