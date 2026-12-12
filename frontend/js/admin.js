@@ -1,8 +1,27 @@
 import {api} from "./api.js";
 import {$,el,table,link,choices,monitor} from "./common.js";
+import {rooms as planRooms,roomForZone,areaLabel} from "./floor-plan.js";
 
 const keyForm = $("key-form"), fields = keyForm.elements;
+const zoneFields = $("zone-form").elements;
+const params = new URLSearchParams(location.search);
+const initialRoom = params.get("room");
+let targetZone = params.get("zone");
+let newBoardZone = targetZone;
+let firstLoad = true;
 let keys = [], boards = [];
+
+function fillZone() {
+    const room = planRooms.find(r => r.number === $("plan-room").value);
+    zoneFields.zone_id.value = room?.zoneId ?? "";
+    zoneFields.title.value = room?.title ?? "";
+    zoneFields.floor.value = room ? 2 : "";
+    zoneFields.zone_id.readOnly = zoneFields.floor.readOnly = Boolean(room);
+    zoneFields.zone_id.setCustomValidity("");
+    $("zone-form").querySelector("output").value = "";
+}
+$("plan-room").onchange = fillZone;
+
 function editKey() {
     const key = keys.find(k => String(k.key_id) === $("edit").value);
     fields.title.value = key?.title ?? "";
@@ -15,9 +34,10 @@ function editKey() {
 }
 $("edit").onchange = editKey;
 function currentRoom() {
-    $("room").value = boards.find(b => b.scanner_id === $("board").value)?.zone.zone_id ?? "";
+    $("room").value = targetZone ?? boards.find(b => b.scanner_id === $("board").value)?.zone.zone_id ?? "";
 }
 $("board").onchange = currentRoom;
+$("room").onchange = () => { targetZone = null; };
 for (const id of ["room","board","new-room"]) $(id).required = true;
 
 const refresh = monitor(() => Promise.all([api("keys"),api("zones"),api("scanners")]), ([allKeys,zones,allBoards]) => {
@@ -27,7 +47,20 @@ const refresh = monitor(() => Promise.all([api("keys"),api("zones"),api("scanner
     choices($("board"),boards.map(b => [b.scanner_id,b.title + " · " + b.scanner_id]));
     const rooms = zones.map(z => [z.zone_id,z.title + " · " + z.zone_id]);
     choices($("room"),rooms); choices($("new-room"),rooms);
-    if ($("board").value !== prevBoard) currentRoom();
+    const registered = new Set(zones.map(z => roomForZone(z)?.number));
+    const available = planRooms.filter(r => !registered.has(r.number) && !zones.some(z => z.zone_id === r.zoneId));
+    const previousRoom = $("plan-room").value;
+    choices($("plan-room"),available.map(r => [r.number,r.title+" · "+areaLabel(r.area)]),"Другая комната");
+    if (previousRoom && !$("plan-room").value && zoneFields.zone_id.readOnly) fillZone();
+    if (firstLoad && initialRoom && available.some(r => r.number === initialRoom)) {
+        $("plan-room").value = initialRoom;
+        fillZone();
+    }
+    if (targetZone && !zones.some(z => z.zone_id === targetZone)) targetZone = null;
+    if (firstLoad || $("board").value !== prevBoard || targetZone) currentRoom();
+    if (newBoardZone && zones.some(z => z.zone_id === newBoardZone)) $("new-room").value = newBoardZone;
+    newBoardZone = null;
+    firstLoad = false;
     table("registry",["Ключ","Маячок","Активность","Примечание","Действие"],keys.map(k => {
         const edit = el("button","Изменить","retro-btn");
         edit.onclick = () => { $("edit").value = String(k.key_id); editKey(); fields.title.focus(); };
@@ -75,7 +108,11 @@ handle("key-form", async f => {
 },"beacon_id");
 handle("zone-form", async f => {
     const zone = await api("zones","POST",{zone_id:f.zone_id.value.trim(),title:f.title.value.trim(),floor:f.floor.value ? f.floor.valueAsNumber : null});
+    if ($("plan-room").value) {
+        newBoardZone = targetZone = zone.zone_id;
+    }
     $("zone-form").reset();
+    fillZone();
     return "Добавлена комната «" + zone.title + "».";
 },"zone_id");
 handle("new-board", async f => {
@@ -85,5 +122,6 @@ handle("new-board", async f => {
 },"scanner_id");
 handle("assign", async () => {
     const board = await api("scanners/" + encodeURIComponent($("board").value),"PUT",{zone_id:$("room").value});
+    targetZone = null;
     return board.scanner_id + " — " + board.zone.title + ".";
 });

@@ -3,18 +3,20 @@
   <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
-    <title>Ключи — ТимКлюч</title>
+    <title>Обзор — ТимКлюч</title>
     <link rel="icon" href="Images/Icon3.png">
     <link rel="stylesheet" href="retro.css">
     <link rel="stylesheet" href="panel.css">
+    <link rel="stylesheet" href="dashboard.css">
     <script type="module" src="js/index.js"></script>
   </head>
   <body>
-    <header class="header retro-frame">
+    <header class="header retro-frame" id="overview">
       <img src="Images/Icon3.png" alt="" class="header-logo">
       <span class="header-title">Key Finder</span>
       <nav aria-label="Разделы">
-        <a class="retro-btn" href="index.html" aria-current="page">Ключи</a>
+        <a class="retro-btn" href="#overview" id="overview-link" aria-current="page">Обзор</a>
+        <a class="retro-btn" href="#registry" id="registry-link">Ключи</a>
         <a class="retro-btn" href="scanners.html">Сканеры</a>
         <a class="retro-btn" href="analytics.html">Аналитика</a>
         <a class="retro-btn" href="report.html">Отчёт</a>
@@ -24,11 +26,52 @@
     </header>
     <main class="main">
       <div class="heading">
-        <h1>Ключи</h1>
+        <h1>Обзор системы</h1>
         <span id="updated"></span>
       </div>
       <div id="notice" role="status">Загрузка…</div>
-      <section class="window retro-frame">
+      <div class="summary retro-frame" aria-label="Состояние системы">
+        <button class="retro-inset" data-status=""><span>Всего ключей</span><strong id="total">—</strong><small id="disabled-count"></small></button>
+        <button class="retro-inset" data-status="in_zone"><span class="badge in_zone">В зоне</span><strong id="inZone">—</strong></button>
+        <button class="retro-inset" data-status="low_confidence"><span class="badge low_confidence">Уточнение зоны</span><strong id="low">—</strong></button>
+        <button class="retro-inset" data-status="lost"><span class="badge unconfirmed">Без сигнала</span><strong id="lost">—</strong></button>
+        <button class="retro-inset" data-status="no_data"><span class="badge">Нет данных</span><strong id="noData">—</strong></button>
+        <a class="retro-inset" href="scanners.html"><span>Платы в сети</span><strong id="online">—</strong></a>
+      </div>
+      <section class="window retro-frame" id="floor-panel">
+        <h2 class="window-title">План второго этажа <span id="floor-info"></span></h2>
+        <div class="pane">
+          <div class="map-tools">
+            <label class="inline">Помещение <select id="jump"></select></label>
+            <button type="button" class="retro-btn" id="zoom" aria-pressed="false">Крупнее</button>
+            <label class="inline home-switch"><input type="checkbox" id="home"> Домашний стенд</label>
+          </div>
+          <div id="home-options" hidden>
+            <p>Домашний стенд · Выберите две разные зоны. Подстановка действует только в этой вкладке. Назначения плат в базе не меняются.</p>
+            <label>На месте 201 <select id="home201"></select></label>
+            <label>На месте 216 <select id="home216"></select></label>
+            <a href="admin.html#zone-form">Добавить зону</a>
+          </div>
+          <div id="paper" class="retro-inset" tabindex="0" aria-label="Схема этажа с прокруткой">
+            <div id="floor-plan" role="group" aria-label="Выберите помещение"></div>
+          </div>
+          <div class="legend">
+            <span><b class="sample-key">1</b> Ключи в зоне</span>
+            <span class="badge bound">Есть в справочнике</span>
+            <span class="badge online">Плата в сети</span>
+            <span class="badge offline">Нет связи</span>
+            <span class="badge partial">Часть плат в сети</span>
+            <span class="badge">Статус неизвестен</span>
+            <span id="coverage"></span>
+          </div>
+          <div id="room-details" class="retro-inset" aria-live="polite"></div>
+          <details id="other-zones" hidden>
+            <summary id="outside-title">Зоны вне плана</summary>
+            <div class="floor" id="rooms"></div>
+          </details>
+        </div>
+      </section>
+      <section class="window retro-frame" id="registry">
         <h2 class="window-title">Реестр ключей</h2>
         <div class="pane">
           <div class="toolbar">
@@ -47,16 +90,22 @@
               Статус
               <select id="status" name="status"></select>
             </label>
+            <button type="button" class="retro-btn" id="reset">Сбросить</button>
+            <span id="found"></span>
           </div>
           <div id="keys"></div>
         </div>
       </section>
-      <section class="window retro-frame">
-        <h2 class="window-title">Комнаты</h2>
-        <div class="pane">
-          <div class="floor" id="rooms"></div>
-        </div>
-      </section>
+      <div class="updates">
+        <section class="window retro-frame">
+          <h2 class="window-title">Требуют внимания</h2>
+          <div class="pane" id="attention"></div>
+        </section>
+        <section class="window retro-frame">
+          <h2 class="window-title">Последние события</h2>
+          <div class="pane"><div id="events"></div><a href="scanners.html">Открыть журнал</a></div>
+        </section>
+      </div>
     </main>
   </body>
 </html>

@@ -80,7 +80,7 @@ async function health() {
     try {
         const h = await api("health");
         $("health").textContent = h.db !== "ok" ? "Ошибка базы" : h.mqtt_connected ? "Сервер в сети" : "Сервер в сети · MQTT отключён";
-        $("health").className = h.db === "ok" ? "good" : "bad";
+        $("health").className = h.db !== "ok" ? "bad" : h.mqtt_connected ? "good" : "low_confidence";
     } catch { $("health").textContent = "Нет связи с сервером"; $("health").className = "bad"; }
 }
 health(); setInterval(health,10000);

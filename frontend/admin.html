@@ -14,7 +14,8 @@
       <img src="Images/Icon3.png" alt="" class="header-logo">
       <span class="header-title">Key Finder</span>
       <nav aria-label="Разделы">
-        <a class="retro-btn" href="index.html">Ключи</a>
+        <a class="retro-btn" href="index.html">Обзор</a>
+        <a class="retro-btn" href="index.html#registry">Ключи</a>
         <a class="retro-btn" href="scanners.html">Сканеры</a>
         <a class="retro-btn" href="analytics.html">Аналитика</a>
         <a class="retro-btn" href="report.html">Отчёт</a>
@@ -87,6 +88,12 @@
           <h2 class="window-title">Новая комната</h2>
           <div class="pane">
             <form id="zone-form">
+              <label>
+                Помещение на плане второго этажа
+                <select id="plan-room">
+                  <option value="">Другая комната</option>
+                </select>
+              </label>
               <label>
                 Код комнаты
                 <input name="zone_id" required maxlength="64" placeholder="z_204">

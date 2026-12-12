@@ -32,6 +32,7 @@ td a {color:#093580;font-weight:bold}td small {display:block;color:#444;margin-t
 .floor button {text-align:left;min-height:60px}.floor small {display:block;margin-top:4px}
 .forms {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;align-items:start}
 .forms form {display:grid;gap:10px}.forms button {justify-self:start}
+.forms label {min-width:0}.forms input:read-only:not([type=checkbox]) {background:#eee}
 .inline {display:flex;align-items:center}.badge {display:inline-block}
 meter {width:52px;margin-right:5px}
 #chart {min-width:0}.toolbar [hidden],[hidden]{display:none!important}
